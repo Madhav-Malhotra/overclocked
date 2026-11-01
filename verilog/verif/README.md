@@ -70,6 +70,14 @@ Traces use the **FDXMW format** - 6 lines per clock cycle representing each pipe
 
 This shows an `addi x1, x1, 2` instruction being executed (adds immediate 2 to register x1).
 
+### Writeback Sequence Number (W_SEQ)
+
+Each `[W]` line ends with a 6th field, the program-order number of that register
+write (0, 1, 2, ... counting only writes to rd != x0). `cmp_wb_spike.py` matches
+write N to Spike's commit N, so the check also works for a core whose write-backs
+finish out of order. Full explanation, worked example and commands:
+**[SPIKE_COMPARE.md](SPIKE_COMPARE.md)**.
+
 ## Test Harness Components
 
 ### test_pd.sv

@@ -4,7 +4,7 @@
 * [R] rs1 rs2 rd data_rs1 data_rs2 we
 * [E] pc_address alu_result branch_taken
 * [M] pc_address memory_address read_write memory_size memory_data
-* [W] pc_address write rd datard
+* [W] pc_address write rd datard [seq]   (seq only if signals.h defines W_SEQ)
 */
 integer __trace_fd;
 initial begin
@@ -56,11 +56,23 @@ always @(negedge clock) begin
   $fflush(__trace_fd);
   
   // W stage trace dump
+  // With W_SEQ defined in signals.h, a 6th field carries the program-order
+  // number of the register write, so cmp_wb_spike.py can match writebacks to
+  // Spike's commit log even if they complete out of order.
+`ifdef W_SEQ
+  $fwrite(__trace_fd, "[W] %x %x %x %x %x\n",
+    dut.core.`W_PC,
+    dut.core.`W_ENABLE,
+    dut.core.`W_DESTINATION,
+    dut.core.`W_DATA,
+    dut.core.`W_SEQ);
+`else
   $fwrite(__trace_fd, "[W] %x %x %x %x\n",
     dut.core.`W_PC,
     dut.core.`W_ENABLE,
     dut.core.`W_DESTINATION,
     dut.core.`W_DATA);
+`endif
   $fflush(__trace_fd);
   
   end

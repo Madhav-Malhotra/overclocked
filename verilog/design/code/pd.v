@@ -360,6 +360,40 @@ module pd #(
     end
   end
 
+  // ====================
+  // WRITEBACK SEQUENCE NUMBER (verification only, traced as W_SEQ)
+  // ====================
+  // Every instruction that will write a register (same rule as reg_wen in
+  // control_signals.v) gets the next number when it issues D->X, counting
+  // from 0 after reset. It rides with the instruction to writeback, so the
+  // N-th register write in program order carries seq N even if writebacks
+  // complete out of order. cmp_wb_spike.py matches seq N to Spike commit N.
+  wire issue_w = !reset && !mul_stall && !hazard_stall && !br_taken;
+  wire issue_writes_reg_w = (addr_rd_w != 0) && (opcode_w != 7'b0) &&
+    !(opcode_w == STORE_OPCODE || opcode_w == BRANCH_OPCODE || opcode_w == ECALL_OPCODE);
+
+  reg [DATAW-1:0] wb_seq_next_r;   // next number to hand out
+  reg [DATAW-1:0] seq_dx_r;
+  reg [DATAW-1:0] seq_xm_r;
+  reg [DATAW-1:0] seq_mw_r;        // seq of the instruction in writeback
+
+  always @(posedge clock) begin
+    if (reset) begin
+      wb_seq_next_r <= 0;
+      seq_dx_r <= 0;
+      seq_xm_r <= 0;
+      seq_mw_r <= 0;
+    end
+    else begin
+      if (issue_w && issue_writes_reg_w)
+        wb_seq_next_r <= wb_seq_next_r + 1;
+      if (!mul_stall)
+        seq_dx_r <= wb_seq_next_r;
+      seq_xm_r <= mul_stall ? 0 : seq_dx_r;
+      seq_mw_r <= seq_xm_r;
+    end
+  end
+
 
   // ===================
   // INSTANTIATE MODULES

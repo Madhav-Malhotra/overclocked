@@ -38,6 +38,11 @@
 `define W_ENABLE            reg_wen
 `define W_DESTINATION       addr_rd_mw_r
 `define W_DATA              data_rd_w
+// Program-order number of the register write happening in W (0, 1, 2, ...
+// counting only instructions that write rd != x0). trace_dump.h appends it
+// to each [W] line; cmp_wb_spike.py matches seq N to Spike's N-th commit.
+// See verif/SPIKE_COMPARE.md.
+`define W_SEQ               seq_mw_r
 
 `define IMEMORY             imem1
 `define DMEMORY             dmem1

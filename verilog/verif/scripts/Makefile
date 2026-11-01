@@ -134,6 +134,14 @@ run_all_benchmarks_no_build:
 		--multicycle $(MULTICYCLE) \
 		--skip-build
 
+# Test the out-of-order (W_SEQ) Spike comparison without an OoO core: shuffle the
+# writebacks in the last run's traces and check cmp_wb_spike.py still matches them
+# and still catches injected bugs. Run run_all_benchmarks(_no_build) first.
+TEST_OOO_COMPARE := $(SCRIPTS_DIR)/test_ooo_compare.py
+.PHONY: test_ooo_compare
+test_ooo_compare:
+	@python3 $(TEST_OOO_COMPARE)
+
 # Pattern rule to run individual benchmarks
 $(ALL_BENCHMARKS): %:
 	@echo "Running benchmark: $@"
@@ -300,6 +308,7 @@ help:
 	@echo "Main Targets:"
 	@echo "  make run_all_benchmarks          - Full pipeline: build -> simulate -> spike compare (parallel)"
 	@echo "  make run_all_benchmarks_no_build - Same but skip rebuild (benchmarks already built)"
+	@echo "  make test_ooo_compare          - Shuffle last run's writebacks out of order and check the W_SEQ compare"
 	@echo "  make verify_all                  - Alias for run_all_benchmarks"
 	@echo "  make build_benchmarks            - Compile .s/.c sources into .elf + .x (no simulation)"
 	@echo "  JOBS=N make run_all_benchmarks   - Override parallelism"

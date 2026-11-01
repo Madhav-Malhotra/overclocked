@@ -24,7 +24,10 @@ def compare_files(test_file_path, golden_file_path, output_file_path, mismatch_o
         for i in range(num_lines):
             golden_line = golden_lines[i].rstrip('\n') if i < len(golden_lines) else ""
             test_line = test_lines[i].rstrip('\n') if i < len(test_lines) else ""
-            
+            # Golden traces predate W_SEQ: drop the optional 6th [W] field
+            if test_line.startswith("[W]") and len(test_line.split()) == 6:
+                test_line = test_line.rsplit(" ", 1)[0]
+
             # Skip if filter_prefix is specified and line doesn't start with it
             if filter_prefix and not golden_line.startswith(filter_prefix):
                 continue

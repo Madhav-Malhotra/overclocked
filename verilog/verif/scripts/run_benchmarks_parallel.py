@@ -25,6 +25,9 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cmp_wb_spike  # noqa: E402  (shared comparator; handles W_SEQ)
+
 # Lock for thread-safe printing
 _print_lock = threading.Lock()
 
@@ -84,60 +87,6 @@ def parse_spike_output(spike_output: str) -> list:
         val_hex = val_str[2:].lower().zfill(8)
         commits.append((pc_hex, rd_num, val_hex))
     return commits
-
-
-def parse_proc_trace(path: Path) -> list:
-    """Extract committed register writes from processor [W] trace."""
-    commits = []
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if not line.startswith("[W]"):
-                continue
-            parts = line.split()
-            if len(parts) < 5:
-                continue
-            we, rd, val = parts[2], parts[3], parts[4]
-            if we != "1":
-                continue
-            if rd in ("00", "0"):
-                continue
-            pc = parts[1].lower().zfill(8)
-            rd_int = int(rd, 16) if len(rd) <= 2 else int(rd)
-            commits.append((pc, rd_int, val.lower().zfill(8)))
-    return commits
-
-
-def compare_commits(proc_commits: list, spike_commits: list) -> tuple[bool, int, int]:
-    """Compare two commit sequences (truncated to shorter).
-
-    Returns (passed, n_mismatches, n_compared).
-    """
-    n = min(len(proc_commits), len(spike_commits))
-    mismatches = sum(
-        1 for i in range(n) if proc_commits[i] != spike_commits[i]
-    )
-    return mismatches == 0, mismatches, n
-
-
-def write_diff(proc_commits, spike_commits, bench_name, out_path: Path):
-    """Write detailed per-commit diff report."""
-    n = min(len(proc_commits), len(spike_commits))
-    mismatches = sum(1 for i in range(n) if proc_commits[i] != spike_commits[i])
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, "w") as f:
-        f.write(f"Benchmark: {bench_name}\n")
-        f.write(f"Compared: {n} commits  Mismatches: {mismatches}\n")
-        f.write(f"Proc commits: {len(proc_commits)}  Spike commits: {len(spike_commits)}\n\n")
-        header = f"{'#':>4}  {'':8}  {'PROC_PC':8}  {'RD':>3}  {'PROC_VAL':8}    {'SPIKE_PC':8}  {'RD':>3}  {'SPIKE_VAL':8}\n"
-        f.write(header)
-        f.write("-" * len(header) + "\n")
-        for i in range(n):
-            p_pc, p_rd, p_val = proc_commits[i]
-            s_pc, s_rd, s_val = spike_commits[i]
-            ok = (p_pc, p_rd, p_val) == (s_pc, s_rd, s_val)
-            status = "OK      " if ok else "MISMATCH"
-            f.write(f"{i:>4}  {status}  {p_pc}  {p_rd:>3}  {p_val}    {s_pc}  {s_rd:>3}  {s_val}\n")
 
 
 def run_verilator(bench_x: Path, scripts_dir: Path, cl_root: Path,
@@ -298,40 +247,21 @@ def process_benchmark(
         for pc, rd, val in spike_commits:
             f.write(f"{pc} {rd} {val}\n")
 
-    # Step 3: Compare
+    # Step 3: Compare (matches by W_SEQ when the trace has it)
     try:
-        proc_commits = parse_proc_trace(trace_file)
+        proc_commits = cmp_wb_spike.parse_proc_trace(trace_file)
     except Exception as e:
         result["status"] = "skip"
         result["message"] = f"SKIP: {bench_name} (trace parse error: {e})"
         tprint(result["message"])
         return result
 
-    passed, n_mismatches, n_compared = compare_commits(proc_commits, spike_commits)
-
-    # Write diff
     diff_path = spike_diff_dir / f"{bench_name}.diff"
-    write_diff(proc_commits, spike_commits, bench_name, diff_path)
-
-    if passed:
-        result["status"] = "pass"
-        result["message"] = f"PASS: {bench_name} ({n_compared} commits)"
-    else:
-        result["status"] = "fail"
-        result["message"] = f"FAIL: {bench_name} ({n_mismatches} mismatches, {n_compared} commits)"
-        # Show first few mismatches
-        mismatch_lines = []
-        shown = 0
-        for i in range(min(len(proc_commits), len(spike_commits))):
-            if shown >= 3:
-                break
-            p, s = proc_commits[i], spike_commits[i]
-            if p != s:
-                mismatch_lines.append(f"    [{i}] PROC:  pc={p[0]} rd={p[1]} val={p[2]}")
-                mismatch_lines.append(f"    [{i}] SPIKE: pc={s[0]} rd={s[1]} val={s[2]}")
-                shown += 1
-        if mismatch_lines:
-            result["message"] += "\n" + "\n".join(mismatch_lines)
+    cmp = cmp_wb_spike.compare(proc_commits, spike_commits, bench_name, diff_path)
+    result["status"] = "pass" if cmp[0] else "fail"
+    result["message"] = "\n".join(
+        cmp_wb_spike.summarize(bench_name, spike_commits, cmp, max_show=3)
+    )
 
     tprint(result["message"])
     return result

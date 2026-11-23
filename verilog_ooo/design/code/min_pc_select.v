@@ -32,48 +32,39 @@ localparam LEAVES = 1 << LEVELS;              // inputs padded to a power of two
 // TREE NODES (heap order)
 // ====================
 // Node 1 is the root, node k has children 2k (lower indices) and 2k+1; the
-// leaves are nodes LEAVES .. 2*LEAVES-1. Each node carries the winner so far.
-wire [2*LEAVES-1:0]       node_valid;
-wire [2*LEAVES*DATAW-1:0] node_pc;
-wire [2*LEAVES*IDXW-1:0]  node_idx;
-
-genvar g;
+// leaves are nodes LEAVES .. 2*LEAVES-1. Each node carries the winner so far
+// in its own wires (node[k].win_valid / .win_pc / .win_idx), so the tree is not seen as a
+// combinational loop through one shared variable.
+genvar k;
 generate
-    for (g = 0; g < LEAVES; g = g + 1) begin : leaf
-        if (g < N) begin : real_input
-            assign node_valid[LEAVES + g]                  = valid[g];
-            assign node_pc[(LEAVES + g)*DATAW +: DATAW]    = pc[g*DATAW +: DATAW];
-            assign node_idx[(LEAVES + g)*IDXW +: IDXW]     = g[IDXW-1:0];
-        end else begin : padding
-            assign node_valid[LEAVES + g]                  = 1'b0;
-            assign node_pc[(LEAVES + g)*DATAW +: DATAW]    = {DATAW{1'b0}};
-            assign node_idx[(LEAVES + g)*IDXW +: IDXW]     = {IDXW{1'b0}};
+    for (k = 2*LEAVES-1; k >= 1; k = k - 1) begin : node
+        wire             win_valid;  // node holds a valid candidate
+        wire [DATAW-1:0] win_pc;     // its PC
+        wire [IDXW-1:0]  win_idx;    // its input index
+        if (k >= LEAVES + N) begin : padding
+            assign win_valid = 1'b0;
+            assign win_pc    = {DATAW{1'b0}};
+            assign win_idx   = {IDXW{1'b0}};
+        end else if (k >= LEAVES) begin : real_input
+            assign win_valid = valid[k - LEAVES];
+            assign win_pc    = pc[(k - LEAVES)*DATAW +: DATAW];
+            assign win_idx   = k - LEAVES;
+        end else begin : cmp
+            // left child wins if it is valid and the right one is not, or its PC is not larger
+            wire take_left = node[2*k].win_valid &&
+                             (!node[2*k+1].win_valid || node[2*k].win_pc <= node[2*k+1].win_pc);
+            assign win_valid = node[2*k].win_valid || node[2*k+1].win_valid;
+            assign win_pc    = take_left ? node[2*k].win_pc  : node[2*k+1].win_pc;
+            assign win_idx   = take_left ? node[2*k].win_idx : node[2*k+1].win_idx;
         end
     end
-
-    for (g = 1; g < LEAVES; g = g + 1) begin : cmp
-        // left child wins if it is valid and the right one is not, or its PC is not larger
-        wire take_left = node_valid[2*g] &&
-                         (!node_valid[2*g+1] ||
-                          node_pc[(2*g)*DATAW +: DATAW] <= node_pc[(2*g+1)*DATAW +: DATAW]);
-        assign node_valid[g]               = node_valid[2*g] || node_valid[2*g+1];
-        assign node_pc[g*DATAW +: DATAW]   = take_left ? node_pc[(2*g)*DATAW +: DATAW]
-                                                       : node_pc[(2*g+1)*DATAW +: DATAW];
-        assign node_idx[g*IDXW +: IDXW]    = take_left ? node_idx[(2*g)*IDXW +: IDXW]
-                                                       : node_idx[(2*g+1)*IDXW +: IDXW];
-    end
 endgenerate
-
-// node 0 is unused (heap order starts at 1)
-assign node_valid[0]          = 1'b0;
-assign node_pc[0 +: DATAW]    = {DATAW{1'b0}};
-assign node_idx[0 +: IDXW]    = {IDXW{1'b0}};
 
 // ====================
 // OUTPUTS
 // ====================
-assign min_pc_valid  = node_valid[1];
-assign min_pc_idx    = node_idx[IDXW +: IDXW];
+assign min_pc_valid  = node[1].win_valid;
+assign min_pc_idx    = node[1].win_idx;
 assign min_pc_onehot = min_pc_valid ? ({{(N-1){1'b0}}, 1'b1} << min_pc_idx) : {N{1'b0}};
 
 endmodule

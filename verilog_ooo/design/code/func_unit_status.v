@@ -37,6 +37,9 @@
 //              wb_en, wb_tag, wb_data - writeback broadcast: wake up waiting
 //                              operands and release row wb_tag-1
 // Outputs:     ds_assigned_fu_id - free FU slot for the dispatching class (NONE if none)
+//              war_block     - per FU: its writeback must wait (WAR, plan.md D4)
+//              fu_pc         - per FU: PC of the instruction in its row (writeback select)
+//              wb_rd, wb_ist_idx - rd and instr_status row of row wb_tag-1
 //              iss_sel_valid, iss_sel_ist_idx - row selected this cycle (for instr_status)
 //              iss_rf_rs1, iss_rf_rs2         - RF read addresses for the selected row
 //              iss_*                   - the row issuing to its FU this cycle
@@ -101,7 +104,15 @@ module functional_unit_status #(
     // ====================
     input              wb_en,               // an instruction writes back this cycle
     input  [FUW-1:0]   wb_tag,              // FU id writing back (never NONE when wb_en)
-    input  [DATAW-1:0] wb_data              // its result, broadcast to waiting operands
+    input  [DATAW-1:0] wb_data,             // its result, broadcast to waiting operands
+
+    // ====================
+    // Writeback select inputs (writeback.v) and read port
+    // ====================
+    output reg [NUM_FU-1:0]   war_block,    // FU i's result may not write back yet (WAR, D4)
+    output [NUM_FU*DATAW-1:0] fu_pc,        // PC of each row's instruction: FU id i+1 at [i*DATAW +: DATAW]
+    output [ADDRW-1:0]        wb_rd,        // rd of the row writing back (row wb_tag-1)
+    output [IST_W-1:0]        wb_ist_idx    // its instr_status row
 );
 
 // FU ids (same values in decoder.v and pd.v; 0 = NONE = no FU / no pending producer)
@@ -276,6 +287,36 @@ always @(posedge clock) begin
         end
     end
 end
+
+// ====================
+// WAR CHECK (plan.md D4)
+// ====================
+// FU i's result may not write back while another reserved row j still has to
+// read the OLD value of rd_i from the register file: j has not issued, uses
+// rd_i as a source, that source has no pending producer tag (it reads the RF)
+// and its value was not captured from a writeback broadcast. No age compare is
+// needed: such a reader is older than i (a younger reader of rd_i would hold
+// i's tag, because the WAW dispatch stall allows only one producer per
+// register).
+integer j;
+always @(*) begin
+    for (i = 0; i < NUM_FU; i = i + 1) begin
+        war_block[i] = 1'b0;
+        for (j = 0; j < NUM_FU; j = j + 1) begin
+            if (j != i && writes_rd_arr[i] && busy_arr[j] && !issued_arr[j] &&
+                ((uses_rs1_arr[j] && rs1_arr[j] == rd_arr[i] && rs1_tag_arr[j] == NONE && !rs1_fwd_arr[j]) ||
+                 (uses_rs2_arr[j] && rs2_arr[j] == rd_arr[i] && rs2_tag_arr[j] == NONE && !rs2_fwd_arr[j])))
+                war_block[i] = 1'b1;
+        end
+    end
+end
+
+// ====================
+// WRITEBACK SELECT INPUTS + READ PORT
+// ====================
+assign fu_pc      = row_pc_flat;
+assign wb_rd      = rd_arr[wb_row_index];
+assign wb_ist_idx = ist_idx_arr[wb_row_index];
 
 // ====================
 // ISSUE OUTPUTS (cycle N+1)

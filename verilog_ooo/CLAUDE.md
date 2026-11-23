@@ -10,7 +10,7 @@ The core is **not yet a working processor**:
 
 - The top-level `pd` does not instantiate execution units or connect their status/results.
 - The data-memory interface is present but its inputs are unconnected.
-- Writeback outputs are tied to constants; the writeback mux is not instantiated.
+- Writeback is connected (plan.md Phase 4): `writeback.v` selects one FU per cycle (smallest PC, not WAR-blocked) and muxes its data; `ooo-smoke` passes against spike.
 - Branch resolution, redirect, and wrong-path handling are unfinished.
 - A build/verification flow exists (lint script, Verilator harness with an OoO event trace, spike compare, unit TBs — see `verif/README.md`), and the RTL now elaborates (plan.md Phase 1): lint is clean of errors and the table/decoder/ALU unit testbenches pass. No benchmark passes yet because nothing executes or writes back.
 - The issue/read-operand handshake is an interim form (plan.md Phase 2 redesigns it); see §6.
@@ -146,7 +146,7 @@ The top-level already declares a future writeback interface:
 - `wb_rd`, `wb_writes_rd`: architectural destination and register-write control.
 - `wb_pc`: instruction identity used to clear its status row.
 
-These are currently tied to zero constants. The following connections are therefore absent:
+As of plan.md Phase 4 these are driven by `writeback.v` and `func_unit_status`; the list below describes the pre-Phase-3 state and is rewritten in Phase 9:
 
 - The issue row's opcode, function fields, immediate, destination, PC, and operand values are not collected into a complete execution request.
 - No ALU, branch, multiply, load, or store execution unit is instantiated in `pd`.
@@ -176,7 +176,7 @@ When implementing these stages, keep producer tag, architectural `rd`, and instr
 | `design/code/branch_comp.v` | Branch functional unit (FU id 1): target adder, then the branch compare; taken/target held until writeback (not used for redirect yet) |
 | `design/code/control_signals.v` | Execute (alu_sel, a_sel, b_sel), branch (br_un, br_taken, pc_sel) and writeback (reg_wen, wb_sel) controls, organised like the scalar file |
 | `design/code/dmemory.v` | Byte-addressable data memory (read port for load.v, write port for store.v) |
-| `design/code/writeback.v` | Result-source mux for memory, ALU, and PC+4; not connected by the current top |
+| `design/code/writeback.v` | Writeback stage: selects one FU per cycle (smallest PC, not WAR-blocked) and muxes memory / ALU / PC+4 data (scalar mux) |
 | `verif/scripts/design.f` | Source list for the out-of-order design (single list: used by `make lint` and the Verilator build) |
 | `verif/scripts/Makefile` | `make lint` (Verilator lint + Icarus elaboration of `pd`), `make unit_tests`, simulation/spike-compare targets (`make help`) |
 | `run_scripts.py` | Top-level runner: lint → unit testbenches → parallel benchmarks vs spike |
@@ -192,7 +192,7 @@ Resolve these as part of the relevant implementation work; do not silently paper
 2. (Fixed in Phase 1) `func_unit_status.v` undeclared `iss_fu_id`, mixed blocking/non-blocking issue logic (`iss_instr_found` could never go high), mis-timed operand capture, stale forwarded-value flags.
 3. (Fixed in Phase 1) `pd.v` 1-bit `iss_rs*_data`, use-before-declaration, trailing port comma, unknown `NUM_REGS` parameter.
 4. `pd.v` ties the `functional_unit_status.fu_ready` input to an all-ones placeholder (`fu_ready`). Its availability decisions cannot be meaningfully driven by real execution-unit occupancy until that interface is wired.
-5. `wb_en`, `wb_tag`, `wb_data`, `wb_rd`, `wb_writes_rd`, and `wb_pc` are constants, and the data-memory request ports are open.
+5. (Fixed in Phases 3-4) the `wb_*` bus and the data-memory ports are driven.
 6. The OoO build/test harness exists (`make lint` / `make unit_tests` in `verif/scripts`, `run_scripts.py`, `design/simple_testbenches/`; see `verif/README.md`), and the RTL elaborates with all unit testbenches passing (Phase 1). No benchmark passes yet (no execution/writeback), so do not claim the OOO design passes simulation.
 7. `dmemory.v` decides whether a store precedes a load using `w_pc < r_pc`. Confirm whether this is an acceptable dynamic instruction-order rule, particularly for loops, before relying on it as the OOO memory-order model.
 8. `iss_valid` is now the one-cycle `iss_instr_found` pulse. The issue signals to an FU (`iss_valid`/`iss_*`), smallest-PC selection, and the RF write→read bypass are still to be defined (plan.md Phase 2).

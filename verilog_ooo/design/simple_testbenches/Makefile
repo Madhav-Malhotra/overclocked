@@ -21,6 +21,7 @@ TB_SRCS_control_signals   = $(RTL)/control_signals.v
 TB_SRCS_array_mult        = $(RTL)/array_mult.v
 TB_SRCS_load              = $(RTL)/load.v $(RTL)/dmemory.v
 TB_SRCS_store             = $(RTL)/store.v $(RTL)/dmemory.v
+TB_SRCS_writeback         = $(RTL)/writeback.v $(RTL)/min_pc_select.v
 
 TBS = $(patsubst %_tb.v,%,$(wildcard *_tb.v))
 

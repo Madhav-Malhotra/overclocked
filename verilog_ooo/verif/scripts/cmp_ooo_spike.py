@@ -17,6 +17,17 @@ apply. Instead this script checks three things:
       equal spike's. Stores reach memory in program order in this design
       (one store FU, reserved dispatch -> WB, in-order dispatch).
 
+Program end (same rule as verilog/verif/scripts/cmp_wb_spike.py): the
+simulation runs to TIMEOUT and the core keeps fetching past the program's
+final ecall, so it may write registers/memory that spike never does. Like the
+scalar compare (which truncates to the shorter trace), core writes beyond the
+end of spike's sequence are ignored - per register and for stores - and
+reported as "past end", provided they come from beyond the program (PC above
+every PC spike executed); a trailing write from inside the program still
+fails ("extra in core"). The WAW stall keeps writes to one register in program
+order, so past-end writes always come after that register's last spike write.
+Writes missing from the core still fail (unless --allow-truncated).
+
 Inputs
   proc trace  : OoO event trace (verif/tests/trace_dump.h). Uses
                   [W] pc we rd data [@cycle]
@@ -105,14 +116,19 @@ def group_by_reg(writes):
     return groups
 
 
-def compare_seq(proc, spike, allow_truncated):
-    """Compare two sequences. Returns (ok, first_bad_index or None, reason)."""
+def compare_seq(proc, spike, allow_truncated, program_end_pc):
+    """Compare two sequences up to spike's length. Core entries past it are
+    ignored when they come from instructions past the program end (PC above
+    program_end_pc), as in cmp_wb_spike.py; otherwise they are "extra in core".
+    Entries are tuples whose first field is the PC.
+    Returns (ok, first_bad_index or None, reason)."""
     n = min(len(proc), len(spike))
     for i in range(n):
         if proc[i] != spike[i]:
             return False, i, "differs"
-    if len(proc) > len(spike):
-        return False, n, "extra in core"
+    for i in range(n, len(proc)):
+        if int(proc[i][0], 16) <= program_end_pc:
+            return False, i, "extra in core"
     if len(proc) < len(spike) and not allow_truncated:
         return False, n, "missing in core"
     return True, None, ""
@@ -150,6 +166,9 @@ def main() -> int:
               ""]
     failures = []
 
+    # last PC the program executes (spike): core writes from above it are past the end
+    program_end_pc = max([int(pc, 16) for pc, _, _ in s_regs] + [int(st[0], 16) for st in s_stores] + [0])
+
     # x0 must never be written
     for pc, val in p_x0:
         failures.append(f"x0 written: pc={pc} val={val}")
@@ -159,9 +178,11 @@ def main() -> int:
     report.append("(a) Per-register write sequences")
     for rd in sorted(set(p_by) | set(s_by)):
         p_seq, s_seq = p_by.get(rd, []), s_by.get(rd, [])
-        ok, idx, why = compare_seq(p_seq, s_seq, args.allow_truncated)
+        ok, idx, why = compare_seq(p_seq, s_seq, args.allow_truncated, program_end_pc)
         status = "OK" if ok else "MISMATCH"
+        past_end = max(0, len(p_seq) - len(s_seq))
         report.append(f"  x{rd:<2} {status:8} core={len(p_seq):<4} spike={len(s_seq):<4}"
+                      + (f" ({past_end} past end, ignored)" if past_end else "")
                       + ("" if ok else f" first bad #{idx} ({why})"))
         if not ok:
             pc_c = p_seq[idx] if idx < len(p_seq) else None
@@ -172,7 +193,8 @@ def main() -> int:
     report.append("")
     report.append("(b) Final register values (last write)")
     for rd in sorted(set(p_by) | set(s_by)):
-        p_last = p_by[rd][-1][1] if p_by.get(rd) else "--------"
+        p_kept = [w for w in p_by.get(rd, []) if int(w[0], 16) <= program_end_pc]   # drop past-end writes
+        p_last = p_kept[-1][1] if p_kept else "--------"
         s_last = s_by[rd][-1][1] if s_by.get(rd) else "--------"
         mark = "" if p_last == s_last else "   <-- differs"
         report.append(f"  x{rd:<2} core={p_last} spike={s_last}{mark}")
@@ -182,8 +204,10 @@ def main() -> int:
     if args.skip_stores:
         report.append("(c) Stores: SKIPPED")
     else:
-        ok, idx, why = compare_seq(p_stores, s_stores, args.allow_truncated)
-        report.append(f"(c) Stores (program order): {'OK' if ok else 'MISMATCH'}")
+        ok, idx, why = compare_seq(p_stores, s_stores, args.allow_truncated, program_end_pc)
+        st_past_end = max(0, len(p_stores) - len(s_stores))
+        report.append(f"(c) Stores (program order): {'OK' if ok else 'MISMATCH'}"
+                      + (f" ({st_past_end} past end, ignored)" if st_past_end else ""))
         if not ok:
             c = p_stores[idx] if idx < len(p_stores) else None
             s = s_stores[idx] if idx < len(s_stores) else None

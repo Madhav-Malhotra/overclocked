@@ -66,7 +66,7 @@
 `define M_DATA      `CORE.dmem_w_data
 
 // ----- [W] writeback ---------------------------------------------------------
-// The wb_* bus exists in pd.v (tied to constants until Phase 4).
+// One writeback per cycle (writeback.v); the RF write lands at the next edge.
 `define W_VALID      `CORE.wb_en
 `define W_PC        `CORE.wb_pc
 `define W_ENABLE    `CORE.wb_writes_rd
@@ -81,11 +81,11 @@
 `define S_BR_DRAIN  `CORE.br_busy
 
 // ----- end of simulation ----------------------------------------------------
-// TODO(Phase 5): end-of-program condition. ECALL is a bubble with no halt
-// (plan.md D8), so this cannot key off a halt flag.
-// When defined, tracegen.v ends the simulation SIM_DONE_DELAY cycles after
-// this goes high; otherwise the run ends at TIMEOUT (clockgen.sv).
-// `define SIM_DONE  (<end-of-program condition> && <tables empty>)
+// Not defined: like verilog/ and verilog_ss/, every run ends at TIMEOUT
+// (clockgen.sv). The core keeps fetching past the program's final ecall
+// (plan.md D8); cmp_ooo_spike.py ignores writes from past the program end, as
+// cmp_wb_spike.py does by truncating to spike's length.
+// (If defined, tracegen.v ends the run SIM_DONE_DELAY cycles after it is high.)
 
 // ----- design -----
 `define TOP_MODULE  pd

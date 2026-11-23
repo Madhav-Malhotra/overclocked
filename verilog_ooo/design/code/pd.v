@@ -19,9 +19,11 @@
 //              compare-cycle instruction (taken) and the instruction writing
 //              back (register write enable, writeback source); load.v/store.v
 //              take the size and sign from funct3.
-//              Status (plan.md): fetch/dispatch/issue/execute exist; writeback
-//              and branch redirect do not yet. The wb_* bus and fu_wb_ready
-//              are placeholders (constants).
+//              Writeback (writeback.v): one FU per cycle, the smallest-PC
+//              result that is not WAR-blocked; it writes the RF, broadcasts
+//              its tag/value, and frees its table rows.
+//              Status (plan.md): all five stages exist; branch redirect does
+//              not yet (Phase 6).
 // Inputs:      clock - processor clock
 //              reset - synchronous reset; returns PC to BASE_ADDR
 // Outputs:     (none - all state is internal; testbench probes internal signals)
@@ -117,28 +119,30 @@ wire [6:0]             iss_funct7;
 wire [DATAW-1:0]       iss_imm;
 wire [4:0]             iss_shamt;
 
-// Writeback broadcast (TODO: drive these from the WB stage)
-wire              wb_en        = 1'b0;
-wire [FUW-1:0]    wb_tag       = 0;
-wire [DATAW-1:0]  wb_data      = 0;
-wire [ADDRW-1:0]  wb_rd        = 0;
-wire              wb_writes_rd = 1'b0;
-wire [INSTR_ROW_W-1:0] wb_ist_idx = 0;  // instr_status row of the writing-back instruction
-wire [DATAW-1:0]  wb_pc        = 0;     // trace + D2 priority only
+// Writeback (writeback.v selects one FU per cycle)
+wire              wb_en;                // an instruction writes back this cycle
+wire [FUW-1:0]    wb_tag;               // FU id writing back (producer tag broadcast)
+wire [DATAW-1:0]  wb_data;              // value written to the RF and broadcast to waiting operands
+wire [ADDRW-1:0]  wb_rd;                // its destination register (func_unit_status row)
+wire              wb_writes_rd;         // it writes rd (control_signals reg_wen)
+wire [INSTR_ROW_W-1:0] wb_ist_idx;      // instr_status row of the writing-back instruction
+wire [DATAW-1:0]  wb_pc;                // its PC (trace, PC+4 for JAL/JALR)
+wire [NUM_FU-1:0] war_block;            // per FU: writeback must wait for an older reader (WAR, D4)
+wire [NUM_FU*DATAW-1:0] fu_pc;          // per FU: PC of its instruction (writeback select, D2)
 
 // Execute: per-FU handshake vectors, bit id-1 = FU id
 wire [NUM_FU-1:0]       fu_iss_valid;     // ready/valid: the issuing instruction goes to this FU this cycle
 wire [NUM_FU-1:0]       fu_ready;         // ready/valid: FU can accept an instruction
 wire [NUM_FU-1:0]       fu_result_valid;  // ready/valid: FU holds a result waiting for writeback
 wire [NUM_FU*DATAW-1:0] fu_result;        // FU results: FU id i+1 at [i*DATAW +: DATAW]
-wire [NUM_FU-1:0]       fu_wb_ready = {NUM_FU{1'b0}};  // ready/valid: writeback takes this FU's result (TODO Phase 4: wb_select)
+wire [NUM_FU-1:0]       fu_wb_ready;      // ready/valid: writeback takes this FU's result (one-hot)
 
 // Control signals (control_signals.v)
 wire [1:0]        a_sel;                // ALU input 1 select: REG (rs1) or PC
 wire [1:0]        b_sel;                // ALU input 2 select: REG (rs2) or IMM
 wire [3:0]        alu_sel;              // ALU operation (encoding as in alu.v)
-wire              reg_wen;              // writeback: register file write enable (TODO Phase 4: drive the RF)
-wire [1:0]        wb_sel;               // writeback: source select for writeback.v (TODO Phase 4)
+wire              reg_wen;              // writeback: register file write enable
+wire [1:0]        wb_sel;               // writeback: source select for writeback.v
 wire [DATAW-1:0]  alu_in1;              // ALU input 1 of the issuing instruction (rs1 value or PC)
 wire [DATAW-1:0]  alu_in2;              // ALU input 2 of the issuing instruction (rs2 value or immediate)
 wire [6:0]        wb_opcode;            // opcode of the instruction writing back (instr_status read port)
@@ -252,6 +256,10 @@ assign ds_stall = d_valid && !ds_en && !ds_is_nop;
 wire [FUW-1:0] ds_rs1_tag_initial;
 wire [FUW-1:0] ds_rs2_tag_initial;
 
+// A source whose producer writes back this cycle gets tag 0: the producer's
+// value is written to the RF at this edge, and the dispatching instruction
+// reads the RF no earlier than its issue select in the next cycle, so the RF
+// already holds the value (plan.md 4.6).
 wire [FUW-1:0] ds_rs1_tag = (!d_uses_rs1 || (wb_en && ds_rs1_tag_initial == wb_tag)) ? 0 : ds_rs1_tag_initial;
 wire [FUW-1:0] ds_rs2_tag = (!d_uses_rs2 || (wb_en && ds_rs2_tag_initial == wb_tag)) ? 0 : ds_rs2_tag_initial;
 
@@ -348,7 +356,13 @@ functional_unit_status # (
 
     .wb_en(wb_en),
     .wb_tag(wb_tag),
-    .wb_data(wb_data)
+    .wb_data(wb_data),
+
+    // Writeback select inputs (writeback.v) and read port
+    .war_block(war_block),
+    .fu_pc(fu_pc),
+    .wb_rd(wb_rd),
+    .wb_ist_idx(wb_ist_idx)
 );
 
 
@@ -574,7 +588,30 @@ dmemory dmem (
   .r_data_out(dmem_r_data)
 );
 
-/* WRITEBACK STAGE: writeback unit*/
+/* WRITEBACK STAGE */
+// writeback.v picks one FU per cycle (smallest PC among results that are not
+// WAR-blocked) and muxes its data (wb_sel from control_signals). At the edge:
+// RF write (wb_writes_rd), reg_status clear of wb_rd, instr_status row clear,
+// func_unit_status tag broadcast + row release, the FU's result released
+// (fu_wb_ready), and the branch drain cleared for a BRANCH writeback.
+writeback #(
+  .DATAW(DATAW),
+  .NUM_FU(NUM_FU),
+  .FUW(FUW)
+) wb (
+  .fu_result_valid(fu_result_valid),  // input
+  .war_block(war_block),              // input
+  .fu_pc(fu_pc),                      // input
+  .fu_result(fu_result),              // input
+  .wb_sel(wb_sel),                    // input
+  .wb_en(wb_en),                      // output
+  .wb_tag(wb_tag),                    // output
+  .fu_wb_ready(fu_wb_ready),          // output
+  .wb_pc(wb_pc),                      // output
+  .wb_data(wb_data)                   // output
+);
+
+assign wb_writes_rd = reg_wen;
 
 
 

@@ -17,7 +17,11 @@
 // re-dispatching a row clears its stale forwarded-value flags; memory order
 // (plan.md D6): an older store that has not issued holds back a younger load,
 // an older load holds back a younger store, a younger store does not hold
-// back an older load.
+// back an older load; WAR (plan.md D4): a writer of rd is blocked while an
+// older reader of rd has not issued and reads it from the RF, and released
+// once the reader issues; no block from a RAW reader (holds the writer's tag),
+// a source captured from a broadcast, or a writer that writes no register;
+// fu_pc and the writeback read port (wb_rd, wb_ist_idx) of row wb_tag-1.
 // =============================================================================
 `timescale 1ns/1ps
 module func_unit_status_tb;
@@ -75,6 +79,10 @@ module func_unit_status_tb;
   wire [31:0] iss_op1, iss_op2;
   reg wb_en = 0;
   reg [FUW-1:0] wb_tag = 0;
+  wire [NUM_FU-1:0]    war_block;   // per FU: writeback WAR-blocked
+  wire [NUM_FU*32-1:0] fu_pc;       // per FU: PC of its row
+  wire [4:0]           wb_rd;       // writeback read port: rd of row wb_tag-1
+  wire [2:0]           wb_ist_idx;  // writeback read port: ist_idx of row wb_tag-1
   reg [31:0] wb_data = 0;
 
   functional_unit_status #(.NUM_ALU(2), .NUM_MULTICYCLE_MULT(1), .NUM_LOAD_STORE(1),
@@ -92,7 +100,8 @@ module func_unit_status_tb;
     .iss_valid(iss_valid), .iss_fu_id(iss_fu_id), .iss_ist_idx(iss_ist_idx),
     .iss_pc(iss_pc), .iss_rd(iss_rd), .iss_writes_rd(iss_writes_rd),
     .iss_op1(iss_op1), .iss_op2(iss_op2),
-    .wb_en(wb_en), .wb_tag(wb_tag), .wb_data(wb_data)
+    .wb_en(wb_en), .wb_tag(wb_tag), .wb_data(wb_data),
+    .war_block(war_block), .fu_pc(fu_pc), .wb_rd(wb_rd), .wb_ist_idx(wb_ist_idx)
   );
 
   always #5 clock = ~clock;
@@ -123,7 +132,7 @@ module func_unit_status_tb;
       got = ds_assigned_fu_id;
       ds_en = (got != NONE); ds_fu_id = got; ds_pc = pc; ds_ist_idx = ist;
       ds_rs1 = rs1; ds_rs2 = rs2; ds_uses_rs1 = (rs1 != 0); ds_uses_rs2 = (rs2 != 0);
-      ds_rd = rd; ds_writes_rd = 1; ds_rs1_tag = tag1; ds_rs2_tag = tag2;
+      ds_rd = rd; ds_writes_rd = (rd != 0); ds_rs1_tag = tag1; ds_rs2_tag = tag2;
     end
   endtask
 
@@ -149,7 +158,7 @@ module func_unit_status_tb;
       `CHECK(iss_ist_idx, ist, msg)
       `CHECK(iss_pc, pc, msg)
       `CHECK(iss_rd, rd, msg)
-      `CHECK(iss_writes_rd, 1'b1, msg)
+      `CHECK(iss_writes_rd, (rd != 0), msg)
       `CHECK(iss_op1, op1, msg)
       `CHECK(iss_op2, op2, msg)
     end
@@ -157,6 +166,11 @@ module func_unit_status_tb;
 
   reg [FUW-1:0] got;   // FU id the table assigned to the last dispatch (0 = none free)
   integer k;           // wait loop counter
+  // Start a test case from an empty table
+  task clear_table; begin
+    reset = 1; tick; reset = 0; fu_ready = {NUM_FU{1'b0}}; #1;
+  end endtask
+
   initial begin
     tick; tick; reset = 0; tick;
 
@@ -316,6 +330,45 @@ module func_unit_status_tb;
     tick; ds_en = 0;
     check_issue(LOAD, 3'd2, 32'h0100_0800, 5'd19, 32'h1007, 32'h1000, "G3: older load issues");
     `CHECK(iss_sel_valid, 1'b0, "G3: younger store still waits on its tag")
+
+    // --- H1: WAR - an older reader of x5 that has not issued blocks the writer of x5
+    clear_table;                                       // fu_ready low: nothing issues
+    dispatch(STORE, 32'h0100_0900, 3'd0, 5'd5, 5'd6, 5'd0, NONE, NONE, got);   // reads x5 (old value)
+    dispatch(ALU,   32'h0100_0904, 3'd1, 5'd1, 5'd2, 5'd5, NONE, NONE, got);   // writes x5
+    `CHECK(war_block[ALU-1], 1'b1, "H1: writer of x5 blocked by older unissued reader")
+    `CHECK(war_block[STORE-1], 1'b0, "H1: the store writes no register, never blocked")
+    `CHECK(fu_pc[(ALU-1)*32 +: 32], 32'h0100_0904, "fu_pc of the ALU row")
+    `CHECK(fu_pc[(STORE-1)*32 +: 32], 32'h0100_0900, "fu_pc of the STORE row")
+    wb_tag = ALU; #1;
+    `CHECK(wb_rd, 5'd5, "writeback read port: rd of row wb_tag-1")
+    `CHECK(wb_ist_idx, 3'd1, "writeback read port: ist_idx of row wb_tag-1")
+    wb_tag = 0;
+    fu_ready[STORE-1] = 1; #1;
+    `CHECK(iss_sel_ist_idx, 3'd0, "H1: reader selected")
+    tick;
+    `CHECK(war_block[ALU-1], 1'b0, "H1: writer released once the reader has issued")
+
+    // --- H2: RAW - a younger reader holding the writer's tag does not block it
+    clear_table;
+    dispatch(ALU,  32'h0100_0a00, 3'd0, 5'd1, 5'd2, 5'd7, NONE, NONE, got);    // writes x7
+    dispatch(LOAD, 32'h0100_0a04, 3'd1, 5'd7, 5'd0, 5'd8, ALU, NONE, got);     // reads x7 via tag ALU
+    `CHECK(war_block[ALU-1], 1'b0, "H2: RAW reader (tagged) does not block the writer")
+
+    // --- H3: a source captured from a broadcast does not block a writer of that register
+    clear_table;
+    dispatch(LOAD, 32'h0100_0b00, 3'd0, 5'd8, 5'd0, 5'd9, MCM, NONE, got);     // reads x8, waits on MCM
+    dispatch(ALU,  32'h0100_0b04, 3'd1, 5'd1, 5'd2, 5'd8, NONE, NONE, got);    // writes x8
+    `CHECK(war_block[ALU-1], 1'b0, "H3: tagged reader does not block")
+    wb(MCM, 32'h1234);                                 // reader captures x8 (tag 0, forwarded)
+    `CHECK(dut.rs1_fwd_arr[LOAD-1], 1'b1, "H3: reader's x8 captured from the broadcast")
+    `CHECK(war_block[ALU-1], 1'b0, "H3: forwarded source (not read from the RF) does not block")
+
+    // --- H4: a writer that writes no register is never blocked
+    clear_table;
+    dispatch(ALU,   32'h0100_0c00, 3'd0, 5'd9, 5'd0, 5'd3, NONE, NONE, got);   // reads x9
+    set_ds(STORE, 32'h0100_0c04, 3'd1, 5'd1, 5'd2, 5'd9, NONE, NONE, got);     // rd field = 9 ...
+    ds_writes_rd = 0; tick; ds_en = 0;                                         // ... but writes no register
+    `CHECK(war_block[STORE-1], 1'b0, "H4: non-writing instruction not WAR-blocked")
 
     `TB_FINISH
   end

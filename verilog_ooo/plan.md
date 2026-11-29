@@ -263,19 +263,25 @@ Writeback select goes into the existing `design/code/writeback.v` (same file nam
 
 All tests here are **branch-free** and end with `ecall` (D5, D8), and **write every register before reading it** (spike's boot code leaves e.g. x5 non-zero; the core starts at 0 except sp). Each `.s` has a header comment stating the expected OoO behaviour. Check correctness with `cmp_ooo_spike.py` **and** the expected event order in the trace.
 
-- [ ] 5.1 `ooo-alu-basic.s`: every RV32I ALU/imm op + LUI/AUIPC (straight-line rewrite of the rv32ui ALU tests' arithmetic).
-- [ ] 5.2 `ooo-mul-overlap.s`: `mul` then independent `add`s → adds write back before the mul.
-- [ ] 5.3 `ooo-mcm.s`: mul with negative/zero/large operands; div/divu (on the ALUs) with divide-by-zero and overflow cases, interleaved with a mul to show divides finishing before it.
-- [ ] 5.4 `ooo-raw-chain.s`: dependency chain through both ALUs and the MCM.
-- [ ] 5.5 `ooo-waw.s`: two writers to one `rd` → second stalls at dispatch until the first WBs.
-- [ ] 5.6 `ooo-war.s`: slow producer feeds an older reader of `rX`; a younger fast op writes `rX` → its WB waits until the reader reads operands.
-- [ ] 5.7 `ooo-fu-full.s`: three independent ALU ops → third stalls (2 ALUs).
-- [ ] 5.8 `ooo-buffer-full.s`: >6 in flight → buffer-full stall.
-- [ ] 5.9 `ooo-mem.s`: sw/lw, sb/lbu, sh/lh, store then load same address, load then store same address, sb then lw (partial overlap) — checks D6 ordering and EX-stage store timing.
-- [ ] 5.10 `ooo-x0.s`: writes to x0 never change the RF or reg_status.
+- [x] 5.1 `ooo-alu-basic.s`: every RV32I ALU/imm op + LUI/AUIPC (straight-line rewrite of the rv32ui ALU tests' arithmetic).
+- [x] 5.2 `ooo-mul-overlap.s`: `mul` then independent `add`s → adds write back before the mul.
+- [x] 5.3 `ooo-mcm.s`: mul with negative/zero/large operands; div/divu (on the ALUs) with divide-by-zero and overflow cases, interleaved with a mul to show divides finishing before it.
+- [x] 5.4 `ooo-raw-chain.s`: dependency chain through both ALUs and the MCM.
+- [x] 5.5 `ooo-waw.s`: two writers to one `rd` → second stalls at dispatch until the first WBs.
+- [x] 5.6 `ooo-war.s`: slow producer feeds an older reader of `rX`; a younger fast op writes `rX` → its WB waits until the reader reads operands.
+- [x] 5.7 `ooo-fu-full.s`: three independent ALU ops → third stalls (2 ALUs).
+- [x] 5.8 `ooo-buffer-full.s`: >6 in flight → buffer-full stall.
+- [x] 5.9 `ooo-mem.s`: sw/lw, sb/lbu, sh/lh, store then load same address, load then store same address, sb then lw (partial overlap) — checks D6 ordering and EX-stage store timing.
+- [x] 5.10 `ooo-x0.s`: writes to x0 never change the RF or reg_status.
 - [x] 5.11 `verilog_ooo/run_scripts.py` exists (lint → unit TBs → `verif/scripts/run_benchmarks_parallel.py` with `cmp_ooo_spike.py`; `--suite ooo` for `ooo-tests/`). Done early, during the layout alignment.
 
 **Done when:** all of 5.1–5.10 pass via `run_scripts.py`; the 5.2 trace shows out-of-order completion. Record cycles per test in the status log.
+
+**Phase 5 as built (2026-11-29):**
+- **Tests:** `ooo-alu-basic`, `ooo-mul-overlap`, `ooo-mcm`, `ooo-raw-chain`, `ooo-waw`, `ooo-war`, `ooo-fu-full`, `ooo-buffer-full`, `ooo-mem`, `ooo-x0` in `rv32-benchmarks/ooo-tests/`; each header states the expected OoO behaviour. All branch-free (`make check_branch_free`), every register written before it is read.
+- **Checks:** `run_scripts.py --suite ooo`: lint, 12/12 unit TBs, 11/11 benchmarks PASS against spike (`TIMEOUT` 2000 is enough for all of them). The expected event order in each header was checked on the traces: 5.2 x4..x8 write back @10–22, the MUL @42 (out-of-order completion), `add x9` dispatches with the MCM tag; 5.3 every MUL on FU 2, the next MUL dispatches the cycle after the previous MUL's WB, every DIV/DIVU on an ALU and done before the MUL above it; 5.4 every consumer carries its producer's tag and issues with the broadcast value; 5.5 the second writer stalls `waw` and dispatches the cycle after the first writer's WB (MUL, load and ALU first writers); 5.6 `addi x7` done @14 is held to @48, the cycle the older `add` issues (x6 = 142), and the store-data case stores the old x9; 5.7 the third ALU op / second MUL / second load / second store stall `fu_busy` and dispatch the cycle after the blocker's WB; 5.9 memory RAW (load issues after the older store, `[M]` before the load's `[X]`) and memory WAR (store issues after the older load, which reads the old word); 5.10 x0 writes all `we=0`, readers of x0 get tag 0, no WAW stall for x0 writers, `add x3, x0, x1` writes back before `mul x0`.
+- **5.8 finding — buffer-full is unreachable without a branch:** every `instr_status` row belongs to a reserved FU row (both are held dispatch → WB) and there are 6 rows for 6 FUs, one of which is the branch FU. Branch-free code has at most 5 instructions in flight, so `buf_full` never rises; the test checks maximum occupancy instead (5 in flight, 5 distinct rows, the next ALU op stalls `fu_busy`, never `buf_full`). A real buffer-full case needs a branch in flight (Phase 6, task 6.5) or more FU rows than buffer rows.
+- **5.6 test-writing note:** a reader whose old source is still in flight at its dispatch gets a tag and takes the value from the writeback broadcast (`rs*_fwd`), so no WAR hold happens (correct, D4 + Phase 4 `!rs*_fwd` term). WAR tests must have the old value already in the RF when the reader dispatches.
 
 ---
 
@@ -408,3 +414,4 @@ None currently.
 | 2026-11-22 | Load/store/branch consistent | Removed the hand-over register stage (`addr_*`): EX 1 (address/target adder) is the cycle the FU receives the instruction, EX 2 the memory access / compare, `result_valid` the cycle after. Same stage definition for every FU. 11/11 TBs, lint clean; full sim: store writes @8, load reads @9, branch outcome @7. |
 | 2026-11-22 | Phase 4 done | Writeback stage in `writeback.v` (select + scalar mux); `func_unit_status` exports `war_block` (WAR, incl. forwarded-source exclusion), `fu_pc` and the `wb_rd`/`wb_ist_idx` read port; `pd.v` wb_* bus driven, `wb_writes_rd = reg_wen`. Program end like the other CPUs: TIMEOUT + `cmp_ooo_spike.py` ignores past-end writes. `min_pc_select`: UNOPTFLAT false positive switched off (lint_off). No watchdog (no-assertion rule). 12/12 TBs; `ooo-smoke` and scratch `wb-check` pass against spike. |
 | 2026-11-29 | min_pc_select readability | Back to the Phase 2 style and names (`node_valid/node_pc/node_idx`, `leaf`/`cmp` loops), with one array element per node instead of bit-slices; UNOPTFLAT false positive suppressed with `lint_off` (commented). TBs pass, lint/build clean, `--suite ooo` PASS. |
+| 2026-11-29 | Phase 5 done | 10 directed branch-free tests in `ooo-tests/`, all PASS vs spike via `run_scripts.py --suite ooo` (11/11 with `ooo-smoke`); expected event order checked on the traces (see as-built). Cycles to the last program writeback (static instrs incl. pass sequence): alu-basic 115 (54), mul-overlap 45 (15), mcm 274 (28), raw-chain 145 (17), waw 82 (19), war 104 (21), fu-full 96 (17), buffer-full 71 (18), mem 160 (36), x0 47 (20). Finding: buffer-full stall unreachable without a branch in flight (5.8 note). |

@@ -64,6 +64,7 @@
 `define M_ADDR      `CORE.dmem_w_address
 `define M_SIZE_ENC  `CORE.dmem_w_access_size
 `define M_DATA      `CORE.dmem_w_data
+`define M_IST_IDX   `CORE.funcStatus.ist_idx_arr[3]   // store FU row (FU id 4 = STORE): its instr_status row
 
 // ----- [W] writeback ---------------------------------------------------------
 // One writeback per cycle (writeback.v); the RF write lands at the next edge.
@@ -72,6 +73,15 @@
 `define W_ENABLE    `CORE.wb_writes_rd
 `define W_DEST      `CORE.wb_rd
 `define W_DATA      `CORE.wb_data
+`define W_IST_IDX   `CORE.wb_ist_idx               // instr_status row of the writing-back instruction
+
+// ----- [B] branch resolved: the in-flight branch/jump's outcome is used (D9) --
+// Printed in the cycle the branch FU's outcome first counts: dispatch resumes
+// at the next edge; if taken, fetch restarts at the target.
+`define B_VALID     `CORE.br_resolve
+`define B_PC        `CORE.funcStatus.pc_arr[0]   // branch FU row (FU id 1 = BRANCH)
+`define B_TAKEN     `CORE.branch_outcome_taken
+`define B_TARGET    `CORE.br_target
 
 // ----- [S] dispatch stall reasons -------------------------------------------
 `define S_VALID      `CORE.ds_stall

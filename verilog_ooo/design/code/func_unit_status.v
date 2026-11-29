@@ -179,9 +179,11 @@ end
 // Among those, the smallest PC wins.
 //
 // Memory order (plan.md D6): stores write memory in Execute, so a load may not
-// issue while an older (smaller-PC) store is reserved and has not issued
-// (memory RAW), and a store may not issue while an older load is reserved and
-// has not issued (memory WAR). `issued_arr` is the "executed" bit: the load and
+// issue while an older store is reserved and has not issued (memory RAW), and
+// a store may not issue while an older load is reserved and has not issued
+// (memory WAR). Older = dispatched first (store_older_than_load, written at
+// dispatch below), not smaller PC: PCs are not in program order across loop
+// iterations. `issued_arr` is the "executed" bit: the load and
 // store FUs have the same timing (two EX cycles: address, then memory), so a
 // row selected in cycle N accesses memory in N+2, while the younger access
 // (selected in N+1 at the earliest) reaches memory in N+3 - after the older
@@ -191,7 +193,7 @@ reg [NUM_FU-1:0]       row_can_issue; // row i can issue this cycle
 wire [NUM_FU*DATAW-1:0] row_pc_flat; // pc_arr flattened for min_pc_select
 wire [FUW-1:0]          issue_sel_row; // row selected for issue this cycle (valid with iss_sel_valid)
 
-wire store_older_than_load = pc_arr[STORE-1] < pc_arr[LOAD-1];  // the reserved store precedes the reserved load (D2: PC order)
+reg  store_older_than_load;  // the reserved store was dispatched before the reserved load (dispatch order, D6)
 wire load_waits_for_store  = busy_arr[STORE-1] && !issued_arr[STORE-1] && store_older_than_load;   // memory RAW
 wire store_waits_for_load  = busy_arr[LOAD-1]  && !issued_arr[LOAD-1]  && !store_older_than_load;  // memory WAR
 
@@ -240,6 +242,7 @@ always @(posedge clock) begin
         rs2_fwd_arr <= 0;
         iss_valid <= 0;
         iss_row_idx <= 0;
+        store_older_than_load <= 1'b0;
         for(i = 0; i < NUM_FU; i = i + 1) begin
             rs1_tag_arr[i] <= NONE;
             rs2_tag_arr[i] <= NONE;
@@ -284,6 +287,11 @@ always @(posedge clock) begin
             rs2_tag_arr[ds_row_index] <= ds_rs2_tag;
             rs1_fwd_arr[ds_row_index] <= 0;   // no stale forwarded value from the row's previous instruction
             rs2_fwd_arr[ds_row_index] <= 0;
+            // Load/store dispatch order (D6). Dispatch is in order, so the row
+            // already reserved is the older one; the bit is only read while
+            // both rows are reserved.
+            if (ds_fu_id == LOAD)  store_older_than_load <= busy_arr[STORE-1];
+            if (ds_fu_id == STORE) store_older_than_load <= !busy_arr[LOAD-1];
         end
     end
 end

@@ -23,6 +23,7 @@ Exit: 0 only if every benchmark PASSes; any FAIL or SKIP gives 1.
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -110,6 +111,9 @@ def process_benchmark(bench_x: Path, args, spike_traces_dir: Path, diff_dir: Pat
     out = r.stdout.strip()
     if r.returncode == 0:
         res.update(status="pass", message=out)
+        m = re.search(r"IPC ([0-9.]+) \((\d+) instr / (\d+) cycles\)", out)
+        if m:
+            res.update(ipc=float(m.group(1)), instr=int(m.group(2)), cycles=int(m.group(3)))
     elif r.returncode == 1:
         res.update(status="fail", message="\n".join(out.splitlines()[:4]))
     else:
@@ -171,6 +175,16 @@ def main() -> int:
     print("==========================================")
     print(f"  Passed:  {n['pass']}\n  Failed:  {n['fail']}\n  Skipped: {n['skip']}")
     print("==========================================")
+    # IPC of the passing benchmarks: average per suite and over all of them
+    suite_of = {b.stem: key for key in suites for b in (args.bench_root / SUITES[key][0]).glob("*.x")}
+    with_ipc = [r for r in results if "ipc" in r]
+    if with_ipc:
+        print("\nIPC (passing benchmarks; instructions / cycles to the last program writeback)")
+        for key in suites + ["all"]:
+            rs = [r for r in with_ipc if key == "all" or suite_of.get(r["name"]) == key]
+            if rs:
+                print(f"  {key:12} {len(rs):3} programs   average IPC {sum(r['ipc'] for r in rs) / len(rs):.3f}")
+        print("==========================================")
     for status in ("fail", "skip"):
         names = sorted(r["name"] for r in results if r["status"] == status)
         if names:

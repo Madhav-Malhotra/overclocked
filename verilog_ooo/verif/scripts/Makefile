@@ -24,7 +24,7 @@ TRACE_FILE            ?= $(MEM_PATH_NOT_DIR:x=trace)
 VCD_FILE              ?= $(MEM_PATH_NOT_DIR:x=vcd)
 VCD_FILE_STR          ?= \"$(VCD_FILE)\"
 GEN_TRACE             ?= 1
-TIMEOUT               ?= 2000
+TIMEOUT               ?= 50000
 TRACE_FILE_STR        ?= \"$(TRACE_FILE)\"
 
 # Warning check is OFF by default while the core is incomplete (unconnected
@@ -211,7 +211,7 @@ help:
 	@echo "  make build_ooo_tests           assemble ooo-tests only"
 	@echo "  make list_benchmarks"
 	@echo ""
-	@echo "Variables: TIMEOUT=<cycles> (default 2000)  GEN_TRACE=0|1  VCD=0|1  WARN=0|1"
+	@echo "Variables: TIMEOUT=<cycles> (default 50000)  GEN_TRACE=0|1  VCD=0|1  WARN=0|1"
 	@echo "           CMP_FLAGS=--allow-truncated  (sim stopped early; accept a prefix of spike)"
 	@echo ""
 	@echo "Trace: verif/sim/verilator/test_pd/<bench>.trace  (format: verif/README.md)"

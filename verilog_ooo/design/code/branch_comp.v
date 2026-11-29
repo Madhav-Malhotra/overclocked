@@ -22,8 +22,9 @@
 //                JAL/JALR's rd = pc + 4 is written through writeback.v's
 //                WB_PC4 (as in the scalar core), so the FU has no register
 //                result.
-//              - Fetch redirect, flushing and stalling on the outcome are not
-//                implemented yet (plan.md Phase 6).
+//              - pd.v resolves the branch in the first cycle result_valid is
+//                high (plan.md D9): it releases the dispatch drain and, if
+//                taken, redirects fetch to target. No prediction (D5).
 // Inputs:      clock, reset
 //              ex_valid       - an issued branch/jump is in this FU's EX cycle 1
 //              idata1, idata2 - 32-bit operands to compare (rs1, rs2 values)

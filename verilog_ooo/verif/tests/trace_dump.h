@@ -10,13 +10,16 @@
 //   [D] - pc 0 nop                                 NONE-class instr consumed
 //   [I] ist_idx pc fu op1 op2                      operands read, FU issued
 //   [X] ist_idx pc fu result                       FU result valid
-//   [M] pc addr size_bytes data                    data-memory write
-//   [W] pc we rd data                              writeback (scalar [W] format)
+//   [M] pc addr size_bytes data ist_idx            data-memory write
+//   [W] pc we rd data ist_idx                      writeback (scalar [W] fields first)
+//   [B] pc taken target                            branch resolved (taken: redirect)
 //   [S] reason [reason...]                         dispatch stall started/changed
 //   [S] resume                                     dispatch stall ended
 //
 // All values are hex except size_bytes and the cycle number.
 // [W] keeps the scalar field order so verilog/verif/scripts tools can parse it.
+// The trailing ist_idx on [M]/[W] links the event to its [D] line (the last
+// [D] with that ist_idx): cmp_ooo_spike.py uses it to find the program end.
 // =============================================================================
 integer __trace_fd;
 integer __cycle;
@@ -77,18 +80,23 @@ always @(negedge clock) begin
 
 `ifdef M_VALID
     if (`M_VALID)
-      $fwrite(__trace_fd, "[M] %x %x %0d %x @%0d\n",
+      $fwrite(__trace_fd, "[M] %x %x %0d %x %0d @%0d\n",
         `M_PC, `M_ADDR,
         (`M_SIZE_ENC == 0) ? 1 : (`M_SIZE_ENC == 1) ? 2 : 4,
         (`M_SIZE_ENC == 0) ? (`M_DATA & 32'h000000ff) :
         (`M_SIZE_ENC == 1) ? (`M_DATA & 32'h0000ffff) : `M_DATA,
-        __cycle);
+        `M_IST_IDX, __cycle);
 `endif
 
 `ifdef W_VALID
     if (`W_VALID)
-      $fwrite(__trace_fd, "[W] %x %x %x %x @%0d\n",
-        `W_PC, `W_ENABLE, `W_DEST, `W_DATA, __cycle);
+      $fwrite(__trace_fd, "[W] %x %x %x %x %0d @%0d\n",
+        `W_PC, `W_ENABLE, `W_DEST, `W_DATA, `W_IST_IDX, __cycle);
+`endif
+
+`ifdef B_VALID
+    if (`B_VALID)
+      $fwrite(__trace_fd, "[B] %x %0d %x @%0d\n", `B_PC, `B_TAKEN, `B_TARGET, __cycle);
 `endif
 
 `ifdef S_VALID

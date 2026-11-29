@@ -22,8 +22,11 @@
 //              Writeback (writeback.v): one FU per cycle, the smallest-PC
 //              result that is not WAR-blocked; it writes the RF, broadcasts
 //              its tag/value, and frees its table rows.
-//              Status (plan.md): all five stages exist; branch redirect does
-//              not yet (Phase 6).
+//              Branches (plan.md D5, D9): no prediction. Dispatch drains
+//              while a branch/jump is in flight (br_busy) and resumes when it
+//              resolves in the branch FU; a taken branch redirects fetch to
+//              its target and drops the held fall-through instructions. Its
+//              writeback only writes JAL/JALR's rd (pc+4) and frees its rows.
 // Inputs:      clock - processor clock
 //              reset - synchronous reset; returns PC to BASE_ADDR
 // Outputs:     (none - all state is internal; testbench probes internal signals)
@@ -69,6 +72,7 @@ wire              f_imem_enable;
 wire [DATAW-1:0]  f_instr_out;
 reg [DATAW-1:0]   f_instr_pc;
 reg               f_valid;
+wire [DATAW-1:0]  f_resolved_pc;        // address read from imem this cycle: the branch target on a redirect, else f_pc
 
 // Decode/Dispatch
 reg [DATAW-1:0]   d_pc;
@@ -95,6 +99,7 @@ wire              ds_en;
 wire              ds_stall;
 wire              ds_instr_buffer_full;
 wire [INSTR_ROW_W-1:0] ds_ist_idx;       // instr_status row the dispatching instruction is written to
+reg               br_busy;              // branch drain: a branch/jump is dispatched and not resolved yet (D5)
 
 // Issue select (cycle N)
 wire                   iss_sel_valid;     // a row is selected for issue this cycle
@@ -150,10 +155,13 @@ wire              br_un;                // branch FU compare cycle: unsigned com
 wire              br_eq;                // branch FU compare cycle: rs1 == rs2
 wire              br_lt;                // branch FU compare cycle: rs1 < rs2
 wire              br_taken;             // branch FU compare cycle: branch/jump taken
-wire              pc_sel;               // fetch takes the branch target (TODO Phase 6: redirect)
+wire              pc_sel;               // compare-cycle taken select (scalar control; the redirect uses the registered outcome, D9)
 wire [6:0]        br_cmp_opcode;        // opcode of the instruction in the branch FU's compare cycle
 wire [2:0]        br_cmp_funct3;        // its funct3
-wire              branch_outcome_taken; // registered outcome of the branch FU (held until writeback; TODO Phase 6)
+wire              branch_outcome_taken; // registered outcome of the branch FU: taken (held until writeback)
+wire              br_resolve;           // the in-flight branch resolves this cycle (first cycle of its outcome, D9)
+wire              br_redirect;          // it is taken: fetch restarts at br_target, held fall-through dropped
+wire [DATAW-1:0]  br_target;            // target PC of the resolving branch (branch FU result)
 
 // A sel / B sel definitions (as in control_signals.v)
 localparam REG = 2'b00;
@@ -179,6 +187,10 @@ always @(posedge clock) begin
   if(reset) begin 
     f_pc <= BASE_ADDR;  
     f_valid <= 0;
+  end else if (br_redirect) begin  // taken branch resolved: the target is read this cycle (D9)
+    f_instr_pc <= br_target;       // replaces the held fall-through instruction
+    f_valid <= 1;
+    f_pc <= br_target + 4;
   end else if (!ds_stall) begin  // hold pc while dispatch is stalled
     f_instr_pc <=f_pc;
     f_valid <= 1;
@@ -187,12 +199,14 @@ always @(posedge clock) begin
 
 end 
 
-// hold the fetched instruction while dispatch is stalled
-assign f_imem_enable = !ds_stall;
+// hold the fetched instruction while dispatch is stalled; on a redirect read
+// the target in the same cycle (dispatch is still stalled by the drain)
+assign f_resolved_pc = br_redirect ? br_target : f_pc;
+assign f_imem_enable = !ds_stall || br_redirect;
 
 imemory imem (
   .clock(clock),
-  .address(f_pc),
+  .address(f_resolved_pc),
   .data_in(f_imem_in),
   .read_write(f_imem_rw),
   .enable(f_imem_enable),
@@ -206,9 +220,11 @@ always @(posedge clock) begin
    if(reset) begin 
      d_pc <= 0;  
      d_valid <= 0;
+  end else if (br_redirect) begin
+    d_valid <= 0;                 // drop the held fall-through instruction (D9)
   end else if (!ds_stall)begin 
     d_pc <= f_instr_pc;
-    d_valid <= f_valid;           // TODO: clear on taken-branch redirect
+    d_valid <= f_valid;
     d_instr <= f_instr_out;
   end 
 
@@ -236,12 +252,20 @@ decoder #(
   .fu_id(d_fu_id)
 );
 
-// Branch drain: block dispatch while a branch/jump is in flight
-reg br_busy;
+// Branch drain (D5): block dispatch while a branch/jump is in flight. It
+// resolves in the branch FU (D9): the first cycle its outcome is valid while
+// br_busy is set (a later branch cannot dispatch before this one writes back:
+// the branch FU row is reserved until then, so the outcome seen here is always
+// the in-flight branch's). The drain is released at that edge; a taken branch
+// also redirects fetch (fetch and decode blocks above).
+assign br_resolve  = br_busy && fu_result_valid[BRANCH-1];
+assign br_redirect = br_resolve && branch_outcome_taken;
+assign br_target   = fu_result[(BRANCH-1)*DATAW +: DATAW];
+
 always @(posedge clock) begin
   if (reset) br_busy <= 0;
   else if (ds_en && ds_assigned_fu_id == BRANCH) br_busy <= 1;
-  else if (wb_en && wb_tag == BRANCH) br_busy <= 0;
+  else if (br_resolve) br_busy <= 0;
 end
 
 // FIRST; check fu table for space --> if full, stall
@@ -467,9 +491,10 @@ generate
   end
 endgenerate
 
-// Branch FU: target adder, then compare (taken). The outcome is not used to
-// redirect fetch yet (plan.md Phase 6). Its fu_result slot carries the target
-// PC (shown in the [X] trace); JAL/JALR write pc+4 through writeback.v (WB_PC4).
+// Branch FU: target adder, then compare (taken). Its registered outcome
+// (taken, target in its fu_result slot) resolves the branch drain and
+// redirects fetch (br_resolve/br_redirect, D9); JAL/JALR write pc+4 through
+// writeback.v (WB_PC4).
 branch_comp #(.IDATAW(DATAW)) branch_unit (
   .clock(clock),
   .reset(reset),
@@ -593,7 +618,8 @@ dmemory dmem (
 // WAR-blocked) and muxes its data (wb_sel from control_signals). At the edge:
 // RF write (wb_writes_rd), reg_status clear of wb_rd, instr_status row clear,
 // func_unit_status tag broadcast + row release, the FU's result released
-// (fu_wb_ready), and the branch drain cleared for a BRANCH writeback.
+// (fu_wb_ready). A branch's writeback only writes JAL/JALR's rd and frees its
+// rows: its drain was already released when it resolved (D9).
 writeback #(
   .DATAW(DATAW),
   .NUM_FU(NUM_FU),

@@ -17,21 +17,32 @@ apply. Instead this script checks three things:
       equal spike's. Stores reach memory in program order in this design
       (one store FU, reserved dispatch -> WB, in-order dispatch).
 
-Program end (same rule as verilog/verif/scripts/cmp_wb_spike.py): the
-simulation runs to TIMEOUT and the core keeps fetching past the program's
-final ecall, so it may write registers/memory that spike never does. Like the
-scalar compare (which truncates to the shorter trace), core writes beyond the
-end of spike's sequence are ignored - per register and for stores - and
-reported as "past end", provided they come from beyond the program (PC above
-every PC spike executed); a trailing write from inside the program still
-fails ("extra in core"). The WAW stall keeps writes to one register in program
-order, so past-end writes always come after that register's last spike write.
-Writes missing from the core still fail (unless --allow-truncated).
+Program end: the simulation runs to TIMEOUT and the core keeps fetching past
+the program's final ecall (plan.md D8), so it executes whatever follows -
+including data words that decode as jumps, which redirect fetch anywhere, even
+back into the program at odd PCs. The end is therefore taken from dispatch
+order, which is program order: every spike trace ends with the program's last
+recorded event (the tohost store); its instruction is the k-th dispatch of
+that PC in the core trace (k = how often spike executed it). Core events of
+instructions dispatched AFTER it are past the end and ignored ("past end");
+every event dispatched up to it must match spike exactly - an extra write is a
+failure ("extra in core"), a missing one too (unless --allow-truncated). Each
+[W]/[M] line carries its instr_status row (ist_idx), which links it to the
+last [D] with that row before it.
+
+IPC (reported when the program end is reached): instructions = every
+instruction the core dispatched up to and including the program-end
+instruction (incl. NONE no-ops such as fence; dispatch is in order and never
+on a wrong path, so this is the program's dynamic instruction count);
+cycles = the cycle of the last writeback of those instructions (cycle 0 = the
+first cycle after reset). Printed on the PASS line as
+"IPC <ipc> (<instr> instr / <cycles> cycles)".
 
 Inputs
   proc trace  : OoO event trace (verif/tests/trace_dump.h). Uses
-                  [W] pc we rd data [@cycle]
-                  [M] pc addr size_bytes data [@cycle]
+                  [D] ist_idx pc ... @cycle
+                  [W] pc we rd data ist_idx @cycle
+                  [M] pc addr size_bytes data ist_idx @cycle
   spike trace : verif/scripts/spike_trace_gen.py output
                   <pc> <rd_dec> <value>
                   S <pc> <addr> <size_bytes> <data>
@@ -56,40 +67,55 @@ def _hex8(s: str) -> str:
 
 
 def parse_proc_trace(path: Path):
-    """Return (reg_writes, stores, x0_writes) from an OoO trace.
+    """Return (reg_writes, stores, x0_writes, dispatch_pcs, dispatch_count, wb_cycles) from an OoO trace.
 
-    reg_writes: list of (pc, rd, value) in trace order, we=1 and rd!=0 only
-    stores:     list of (pc, addr, size, data) in trace order
-    x0_writes:  list of (pc, value) for any we=1 write to x0 (always a bug)
+    reg_writes:   list of (pc, rd, value, d) in trace order, we=1 and rd!=0 only
+    stores:       list of (pc, addr, size, data, d) in trace order
+    x0_writes:    list of (pc, value, d) for any we=1 write to x0 (always a bug)
+    dispatch_pcs: PC of every dispatched instruction, in dispatch order
+    dispatch_count: for each entry of dispatch_pcs, the number of [D] lines up
+                  to and including it (also counts NONE no-ops, which have no row)
+    wb_cycles:    (d, cycle) of every [W] line (also stores / no-write instructions)
+    d = index into dispatch_pcs of the event's instruction (via its ist_idx)
     """
-    reg_writes, stores, x0_writes = [], [], []
+    reg_writes, stores, x0_writes, dispatch_pcs, dispatch_count, wb_cycles = [], [], [], [], [], []
+    last_dispatch = {}   # ist_idx -> index of the last [D] into that instr_status row
+    n_dispatch_lines = 0  # [D] lines so far (rows and no-ops)
     with open(path) as f:
         for lineno, line in enumerate(f, 1):
             parts = line.split()
             if not parts:
                 continue
             tag = parts[0]
-            if tag == "[W]":
-                if len(parts) < 5:
-                    raise ValueError(f"{path}:{lineno}: malformed [W] line: {line.rstrip()}")
-                pc, we, rd, val = parts[1], parts[2], parts[3], parts[4]
-                if int(we, 16) == 0:
-                    continue
-                rd_i = int(rd, 16)
-                if rd_i == 0:
-                    x0_writes.append((_hex8(pc), _hex8(val)))
-                    continue
-                reg_writes.append((_hex8(pc), rd_i, _hex8(val)))
-            elif tag == "[M]":
-                if len(parts) < 5:
-                    raise ValueError(f"{path}:{lineno}: malformed [M] line: {line.rstrip()}")
-                stores.append((_hex8(parts[1]), _hex8(parts[2]), int(parts[3]), _hex8(parts[4])))
-    return reg_writes, stores, x0_writes
+            if tag == "[D]":
+                n_dispatch_lines += 1
+                if parts[1] != "-":                    # "[D] - pc 0 nop": no row, no events
+                    last_dispatch[parts[1]] = len(dispatch_pcs)
+                    dispatch_pcs.append(_hex8(parts[2]))
+                    dispatch_count.append(n_dispatch_lines)
+            elif tag in ("[W]", "[M]"):
+                if len(parts) < 7:
+                    raise ValueError(f"{path}:{lineno}: malformed {tag} line (needs ist_idx): {line.rstrip()}")
+                d = last_dispatch[parts[5]]
+                if tag == "[W]":
+                    wb_cycles.append((d, int(parts[-1].lstrip("@"))))
+                    pc, we, rd, val = parts[1], parts[2], parts[3], parts[4]
+                    if int(we, 16) == 0:
+                        continue
+                    rd_i = int(rd, 16)
+                    if rd_i == 0:
+                        x0_writes.append((_hex8(pc), _hex8(val), d))
+                    else:
+                        reg_writes.append((_hex8(pc), rd_i, _hex8(val), d))
+                else:
+                    stores.append((_hex8(parts[1]), _hex8(parts[2]), int(parts[3]), _hex8(parts[4]), d))
+    return reg_writes, stores, x0_writes, dispatch_pcs, dispatch_count, wb_cycles
 
 
 def parse_spike_trace(path: Path):
-    """Return (reg_writes, stores) in program order from a spike commit trace."""
-    reg_writes, stores = [], []
+    """Return (reg_writes, stores, last_pc) in program order from a spike commit trace.
+    last_pc: PC of the last event (the program's final recorded instruction)."""
+    reg_writes, stores, last_pc = [], [], None
     with open(path) as f:
         for lineno, line in enumerate(f, 1):
             parts = line.split()
@@ -99,14 +125,16 @@ def parse_spike_trace(path: Path):
                 if len(parts) < 5:
                     raise ValueError(f"{path}:{lineno}: malformed store line: {line.rstrip()}")
                 stores.append((_hex8(parts[1]), _hex8(parts[2]), int(parts[3]), _hex8(parts[4])))
+                last_pc = _hex8(parts[1])
             else:
                 if len(parts) < 3:
                     raise ValueError(f"{path}:{lineno}: malformed line: {line.rstrip()}")
                 rd = int(parts[1])
+                last_pc = _hex8(parts[0])
                 if rd == 0:
                     continue
                 reg_writes.append((_hex8(parts[0]), rd, _hex8(parts[2])))
-    return reg_writes, stores
+    return reg_writes, stores, last_pc
 
 
 def group_by_reg(writes):
@@ -116,19 +144,15 @@ def group_by_reg(writes):
     return groups
 
 
-def compare_seq(proc, spike, allow_truncated, program_end_pc):
-    """Compare two sequences up to spike's length. Core entries past it are
-    ignored when they come from instructions past the program end (PC above
-    program_end_pc), as in cmp_wb_spike.py; otherwise they are "extra in core".
-    Entries are tuples whose first field is the PC.
+def compare_seq(proc, spike, allow_truncated):
+    """Compare two in-program sequences exactly.
     Returns (ok, first_bad_index or None, reason)."""
     n = min(len(proc), len(spike))
     for i in range(n):
         if proc[i] != spike[i]:
             return False, i, "differs"
-    for i in range(n, len(proc)):
-        if int(proc[i][0], 16) <= program_end_pc:
-            return False, i, "extra in core"
+    if len(proc) > len(spike):
+        return False, n, "extra in core"
     if len(proc) < len(spike) and not allow_truncated:
         return False, n, "missing in core"
     return True, None, ""
@@ -151,23 +175,42 @@ def main() -> int:
             return 2
 
     try:
-        p_regs, p_stores, p_x0 = parse_proc_trace(proc_path)
-        s_regs, s_stores = parse_spike_trace(spike_path)
+        p_regs, p_stores, p_x0, p_dispatch, p_dispatch_count, p_wb_cycles = parse_proc_trace(proc_path)
+        s_regs, s_stores, s_last_pc = parse_spike_trace(spike_path)
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
 
     bench = proc_path.stem
+
+    # Program end = the core's dispatch of spike's last recorded instruction
+    # (its k-th dispatch, k = spike's executions of that PC); later dispatches are past the end
+    k = sum(1 for w in s_regs if w[0] == s_last_pc) + sum(1 for st in s_stores if st[0] == s_last_pc)
+    hits = [i for i, pc in enumerate(p_dispatch) if pc == s_last_pc]
+    end_reached = len(hits) >= k > 0
+    end_d = hits[k - 1] if end_reached else len(p_dispatch)   # not reached: all events are in-program
+    if end_reached:   # IPC of the program (see the module docstring)
+        n_instr = p_dispatch_count[end_d]
+        n_cycles = max(c for d, c in p_wb_cycles if d <= end_d)
+        ipc_text = f"IPC {n_instr / n_cycles:.3f} ({n_instr} instr / {n_cycles} cycles)"
+    else:
+        ipc_text = "IPC n/a (program end not reached)"
+    in_prog = lambda e: e[-1] <= end_d
+    n_past_regs = sum(1 for w in p_regs if not in_prog(w))
+    n_past_stores = sum(1 for st in p_stores if not in_prog(st))
+    p_regs = [w[:-1] for w in p_regs if in_prog(w)]
+    p_stores = [st[:-1] for st in p_stores if in_prog(st)]
+    p_x0 = [w[:-1] for w in p_x0 if in_prog(w)]
     report = [f"Benchmark: {bench}",
               f"Core reg writes: {len(p_regs)}   Spike reg writes: {len(s_regs)}",
               f"Core stores:     {len(p_stores)}   Spike stores:     {len(s_stores)}",
               f"Mode: {'allow-truncated' if args.allow_truncated else 'exact'}"
               f"{', stores skipped' if args.skip_stores else ''}",
+              f"Program end: dispatch #{end_d} (pc {s_last_pc}); past end, ignored: "
+              f"{n_past_regs} reg writes, {n_past_stores} stores",
+              ipc_text,
               ""]
     failures = []
-
-    # last PC the program executes (spike): core writes from above it are past the end
-    program_end_pc = max([int(pc, 16) for pc, _, _ in s_regs] + [int(st[0], 16) for st in s_stores] + [0])
 
     # x0 must never be written
     for pc, val in p_x0:
@@ -178,11 +221,9 @@ def main() -> int:
     report.append("(a) Per-register write sequences")
     for rd in sorted(set(p_by) | set(s_by)):
         p_seq, s_seq = p_by.get(rd, []), s_by.get(rd, [])
-        ok, idx, why = compare_seq(p_seq, s_seq, args.allow_truncated, program_end_pc)
+        ok, idx, why = compare_seq(p_seq, s_seq, args.allow_truncated)
         status = "OK" if ok else "MISMATCH"
-        past_end = max(0, len(p_seq) - len(s_seq))
         report.append(f"  x{rd:<2} {status:8} core={len(p_seq):<4} spike={len(s_seq):<4}"
-                      + (f" ({past_end} past end, ignored)" if past_end else "")
                       + ("" if ok else f" first bad #{idx} ({why})"))
         if not ok:
             pc_c = p_seq[idx] if idx < len(p_seq) else None
@@ -193,8 +234,8 @@ def main() -> int:
     report.append("")
     report.append("(b) Final register values (last write)")
     for rd in sorted(set(p_by) | set(s_by)):
-        p_kept = [w for w in p_by.get(rd, []) if int(w[0], 16) <= program_end_pc]   # drop past-end writes
-        p_last = p_kept[-1][1] if p_kept else "--------"
+        p_seq = p_by.get(rd, [])
+        p_last = p_seq[-1][1] if p_seq else "--------"
         s_last = s_by[rd][-1][1] if s_by.get(rd) else "--------"
         mark = "" if p_last == s_last else "   <-- differs"
         report.append(f"  x{rd:<2} core={p_last} spike={s_last}{mark}")
@@ -204,10 +245,8 @@ def main() -> int:
     if args.skip_stores:
         report.append("(c) Stores: SKIPPED")
     else:
-        ok, idx, why = compare_seq(p_stores, s_stores, args.allow_truncated, program_end_pc)
-        st_past_end = max(0, len(p_stores) - len(s_stores))
-        report.append(f"(c) Stores (program order): {'OK' if ok else 'MISMATCH'}"
-                      + (f" ({st_past_end} past end, ignored)" if st_past_end else ""))
+        ok, idx, why = compare_seq(p_stores, s_stores, args.allow_truncated)
+        report.append(f"(c) Stores (program order): {'OK' if ok else 'MISMATCH'}")
         if not ok:
             c = p_stores[idx] if idx < len(p_stores) else None
             s = s_stores[idx] if idx < len(s_stores) else None
@@ -216,6 +255,9 @@ def main() -> int:
                 failures.append("hint: core trace has no [M] lines; define M_VALID in design/signals.h "
                                 "or pass --skip-stores")
 
+    if failures and not end_reached:
+        failures.insert(0, f"hint: the core never dispatched the program's last instruction (pc {s_last_pc}): "
+                        "the simulation stopped before the program end - raise TIMEOUT")
     passed = not failures
     report.append("")
     report.append("RESULT: " + ("PASS" if passed else f"FAIL ({len(failures)} problem(s))"))
@@ -226,7 +268,7 @@ def main() -> int:
         Path(args.out).write_text("\n".join(report) + "\n")
 
     if passed:
-        print(f"PASS: {bench} ({len(p_regs)} reg writes, {len(p_stores)} stores)")
+        print(f"PASS: {bench} ({len(p_regs)} reg writes, {len(p_stores)} stores, {ipc_text})")
     else:
         print(f"FAIL: {bench}")
         for f in failures[:8]:

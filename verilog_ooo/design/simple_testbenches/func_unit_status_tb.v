@@ -17,7 +17,8 @@
 // re-dispatching a row clears its stale forwarded-value flags; memory order
 // (plan.md D6): an older store that has not issued holds back a younger load,
 // an older load holds back a younger store, a younger store does not hold
-// back an older load; WAR (plan.md D4): a writer of rd is blocked while an
+// back an older load, and "older" is dispatch order even when the older
+// access has the larger PC (loop iterations); WAR (plan.md D4): a writer of rd is blocked while an
 // older reader of rd has not issued and reads it from the RF, and released
 // once the reader issues; no block from a RAW reader (holds the writer's tag),
 // a source captured from a broadcast, or a writer that writes no register;
@@ -330,6 +331,45 @@ module func_unit_status_tb;
     tick; ds_en = 0;
     check_issue(LOAD, 3'd2, 32'h0100_0800, 5'd19, 32'h1007, 32'h1000, "G3: older load issues");
     `CHECK(iss_sel_valid, 1'b0, "G3: younger store still waits on its tag")
+
+    // --- G4: loop order - the older store has the LARGER PC (previous loop
+    //     iteration); the younger load (smaller PC, next iteration) still waits:
+    //     memory order is dispatch order, not PC order (D6)
+    clear_table;
+    dispatch(STORE, 32'h0100_0A10, 3'd0, 5'd1, 5'd2, 5'd0, NONE, MCM, got);
+    dispatch(LOAD,  32'h0100_0A00, 3'd1, 5'd3, 5'd0, 5'd20, NONE, NONE, got);
+    `CHECK(dut.store_older_than_load, 1'b1, "G4: store dispatched first is the older one")
+    fu_ready = {NUM_FU{1'b1}};
+    for (k = 0; k < 4; k = k + 1) begin
+      `CHECK(iss_sel_valid, 1'b0, "G4: younger smaller-PC load waits for the older store")
+      tick;
+    end
+    wb(MCM, 32'h0000_0DEF);                // store's data operand arrives
+    `CHECK(iss_sel_ist_idx, 3'd0, "G4: store selected first")
+    tick;
+    check_issue(STORE, 3'd0, 32'h0100_0A10, 5'd0, 32'h1001, 32'h0000_0DEF, "G4: store issues");
+    `CHECK(iss_sel_ist_idx, 3'd1, "G4: then the load")
+    tick;
+    check_issue(LOAD, 3'd1, 32'h0100_0A00, 5'd20, 32'h1003, 32'h1000, "G4: load issues after the store");
+
+    // --- G5: loop order - the older load has the LARGER PC; the younger store
+    //     (smaller PC) waits for it (memory WAR, D6)
+    clear_table;
+    dispatch(LOAD,  32'h0100_0B10, 3'd2, 5'd4, 5'd0, 5'd21, ALU_2, NONE, got);
+    dispatch(STORE, 32'h0100_0B00, 3'd3, 5'd5, 5'd6, 5'd0, NONE, NONE, got);
+    `CHECK(dut.store_older_than_load, 1'b0, "G5: load dispatched first is the older one")
+    fu_ready = {NUM_FU{1'b1}};
+    for (k = 0; k < 4; k = k + 1) begin
+      `CHECK(iss_sel_valid, 1'b0, "G5: younger smaller-PC store waits for the older load")
+      tick;
+    end
+    wb(ALU_2, 32'h0100_0F00);              // load's base address arrives
+    `CHECK(iss_sel_ist_idx, 3'd2, "G5: load selected first")
+    tick;
+    check_issue(LOAD, 3'd2, 32'h0100_0B10, 5'd21, 32'h0100_0F00, 32'h1000, "G5: load issues");
+    `CHECK(iss_sel_ist_idx, 3'd3, "G5: then the store")
+    tick;
+    check_issue(STORE, 3'd3, 32'h0100_0B00, 5'd0, 32'h1005, 32'h1006, "G5: store issues after the load");
 
     // --- H1: WAR - an older reader of x5 that has not issued blocks the writer of x5
     clear_table;                                       // fu_ready low: nothing issues

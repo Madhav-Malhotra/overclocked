@@ -16,6 +16,14 @@ apply. Instead this script checks three things:
   (c) Stores. The ordered list of (pc, addr, size, data) memory writes must
       equal spike's. Stores reach memory in program order in this design
       (one store FU, reserved dispatch -> WB, in-order dispatch).
+  (d) Exact per-instruction match (plan.md Phase 8). Dispatch is in order and
+      never on a wrong path, so the k-th [D] line (rows and NONE no-ops) is the
+      k-th instruction of the program: its dispatch number is its sequence
+      number. Each core register write / store is matched to the spike event
+      with the same commit number (spike_trace_gen.py appends it), which must
+      be the same instruction (pc) with the same rd/value or addr/size/data,
+      and every spike event must be matched once. The first mismatch is
+      reported in program order ("instruction #n").
 
 Program end: the simulation runs to TIMEOUT and the core keeps fetching past
 the program's final ecall (plan.md D8), so it executes whatever follows -
@@ -44,8 +52,8 @@ Inputs
                   [W] pc we rd data ist_idx @cycle
                   [M] pc addr size_bytes data ist_idx @cycle
   spike trace : verif/scripts/spike_trace_gen.py output
-                  <pc> <rd_dec> <value>
-                  S <pc> <addr> <size_bytes> <data>
+                  <pc> <rd_dec> <value> <n>
+                  S <pc> <addr> <size_bytes> <data> <n>     (n = commit number)
 
 Options
   --allow-truncated  the simulation stopped early (e.g. TIMEOUT): accept each
@@ -113,28 +121,33 @@ def parse_proc_trace(path: Path):
 
 
 def parse_spike_trace(path: Path):
-    """Return (reg_writes, stores, last_pc) in program order from a spike commit trace.
-    last_pc: PC of the last event (the program's final recorded instruction)."""
-    reg_writes, stores, last_pc = [], [], None
+    """Return (reg_writes, stores, last_pc, events) in program order from a spike commit trace.
+    last_pc: PC of the last event (the program's final recorded instruction).
+    events:  commit number -> ("R", pc, rd, value) or ("S", pc, addr, size, data)."""
+    reg_writes, stores, last_pc, events = [], [], None, {}
     with open(path) as f:
         for lineno, line in enumerate(f, 1):
             parts = line.split()
             if not parts:
                 continue
             if parts[0] == "S":
-                if len(parts) < 5:
-                    raise ValueError(f"{path}:{lineno}: malformed store line: {line.rstrip()}")
-                stores.append((_hex8(parts[1]), _hex8(parts[2]), int(parts[3]), _hex8(parts[4])))
-                last_pc = _hex8(parts[1])
+                if len(parts) < 6:
+                    raise ValueError(f"{path}:{lineno}: malformed store line (needs commit number): {line.rstrip()}")
+                st = (_hex8(parts[1]), _hex8(parts[2]), int(parts[3]), _hex8(parts[4]))
+                stores.append(st)
+                events[int(parts[5])] = ("S",) + st
+                last_pc = st[0]
             else:
-                if len(parts) < 3:
-                    raise ValueError(f"{path}:{lineno}: malformed line: {line.rstrip()}")
+                if len(parts) < 4:
+                    raise ValueError(f"{path}:{lineno}: malformed line (needs commit number): {line.rstrip()}")
                 rd = int(parts[1])
                 last_pc = _hex8(parts[0])
                 if rd == 0:
                     continue
-                reg_writes.append((_hex8(parts[0]), rd, _hex8(parts[2])))
-    return reg_writes, stores, last_pc
+                w = (_hex8(parts[0]), rd, _hex8(parts[2]))
+                reg_writes.append(w)
+                events[int(parts[3])] = ("R",) + w
+    return reg_writes, stores, last_pc, events
 
 
 def group_by_reg(writes):
@@ -176,7 +189,7 @@ def main() -> int:
 
     try:
         p_regs, p_stores, p_x0, p_dispatch, p_dispatch_count, p_wb_cycles = parse_proc_trace(proc_path)
-        s_regs, s_stores, s_last_pc = parse_spike_trace(spike_path)
+        s_regs, s_stores, s_last_pc, s_events = parse_spike_trace(spike_path)
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
@@ -196,6 +209,14 @@ def main() -> int:
     else:
         ipc_text = "IPC n/a (program end not reached)"
     in_prog = lambda e: e[-1] <= end_d
+
+    # (d) core events keyed by dispatch number (= program-order instruction number)
+    c_events, c_dups = {}, []
+    for e in [("R",) + w for w in p_regs] + [("S",) + st for st in p_stores]:
+        if in_prog(e):
+            n = p_dispatch_count[e[-1]]
+            (c_dups.append(n) if n in c_events else c_events.__setitem__(n, e[:-1]))
+    last_core_n = p_dispatch_count[min(end_d, len(p_dispatch) - 1)] if p_dispatch else 0
     n_past_regs = sum(1 for w in p_regs if not in_prog(w))
     n_past_stores = sum(1 for st in p_stores if not in_prog(st))
     p_regs = [w[:-1] for w in p_regs if in_prog(w)]
@@ -255,6 +276,25 @@ def main() -> int:
                 failures.append("hint: core trace has no [M] lines; define M_VALID in design/signals.h "
                                 "or pass --skip-stores")
 
+    # (d) exact per-instruction match
+    report.append("")
+    fmt = lambda e: ("--" if e is None else
+                     f"x{e[2]} = {e[3]} (pc {e[1]})" if e[0] == "R" else
+                     f"store {e[2]} [{e[3]} B] = {e[4]} (pc {e[1]})")
+    exact_bad = []
+    for n in sorted(set(c_events) | set(s_events)):
+        c, sp = c_events.get(n), s_events.get(n)
+        if args.skip_stores and ((c and c[0] == "S") or (sp and sp[0] == "S")):
+            continue
+        if c != sp and not (c is None and args.allow_truncated and n > last_core_n):
+            exact_bad.append(f"instruction #{n}: core {fmt(c)}, spike {fmt(sp)}")
+    exact_bad = [f"instruction #{n}: more than one core write" for n in c_dups] + exact_bad
+    report.append(f"(d) Exact per-instruction match (dispatch number = commit number): "
+                  f"{'OK' if not exact_bad else 'MISMATCH'} ({len(s_events)} spike events)")
+    report.extend(f"  {m}" for m in exact_bad[:20])
+    if exact_bad:
+        failures.insert(0, f"first per-instruction mismatch: {exact_bad[0]}")
+
     if failures and not end_reached:
         failures.insert(0, f"hint: the core never dispatched the program's last instruction (pc {s_last_pc}): "
                         "the simulation stopped before the program end - raise TIMEOUT")
@@ -268,7 +308,7 @@ def main() -> int:
         Path(args.out).write_text("\n".join(report) + "\n")
 
     if passed:
-        print(f"PASS: {bench} ({len(p_regs)} reg writes, {len(p_stores)} stores, {ipc_text})")
+        print(f"PASS: {bench} ({len(p_regs)} reg writes, {len(p_stores)} stores, exact per-instruction match, {ipc_text})")
     else:
         print(f"FAIL: {bench}")
         for f in failures[:8]:

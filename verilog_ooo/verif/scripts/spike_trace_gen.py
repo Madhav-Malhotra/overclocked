@@ -7,13 +7,17 @@ Runs spike --log-commits on a benchmark ELF and writes a commit trace file.
 OoO copy of verilog/verif/scripts/spike_trace_gen.py. Differences:
   * also searches rv32-benchmarks/ooo-tests/ and superscalar-tests/
   * also records committed stores (needed by cmp_ooo_spike.py)
+  * appends the commit number n to each line: the instruction's position in
+    program order (1 = first instruction at _start), counting EVERY committed
+    instruction, also those with no write. cmp_ooo_spike.py matches it to the
+    core's dispatch number (plan.md Phase 8).
 
-Output format (one commit per line, program order):
-  register write : <pc_hex> <rd_dec> <value_hex>        e.g. 01000000 1 00000000
-  store          : S <pc_hex> <addr_hex> <size_bytes> <data_hex>
-                                                         e.g. S 0100000c 01000230 1 000000aa
-Register-write lines keep the scalar format, so older tools that only read
-those lines still work if they skip lines starting with "S".
+Output format (one recorded commit per line, program order):
+  register write : <pc_hex> <rd_dec> <value_hex> <n>    e.g. 01000000 1 00000000 1
+  store          : S <pc_hex> <addr_hex> <size_bytes> <data_hex> <n>
+                                                         e.g. S 0100000c 01000230 1 000000aa 4
+Register-write lines keep the scalar fields first, so older tools that only
+read those lines still work if they skip lines starting with "S".
 
 Usage:
     python3 spike_trace_gen.py --bench rv32ui-p-add --bench-root /path/to/rv32-benchmarks --out-dir /path/to/spike_traces
@@ -100,14 +104,17 @@ def parse_spike_output(spike_output: str) -> list:
     """Parse spike --log-commits output.
 
     Returns a list in program order of:
-      ("R", pc_hex, rd_num, value_hex)               register writes
-      ("S", pc_hex, addr_hex, size_bytes, data_hex)  stores
+      ("R", pc_hex, rd_num, value_hex, n)               register writes
+      ("S", pc_hex, addr_hex, size_bytes, data_hex, n)  stores
+    n = commit number: position in program order of every committed
+    instruction from 0x01000000 on (1-based), including skipped ones.
     Skips:
     - Instructions with neither a register write nor a store
     - Writes to x0 (always 0, not meaningful)
     - Instructions from the boot ROM (pc < 0x01000000)
     """
     commits = []
+    n = 0   # commit number of the current instruction (program order)
     for line in spike_output.splitlines():
         m = SPIKE_LINE_RE.match(line)
         if not m:
@@ -117,6 +124,7 @@ def parse_spike_output(spike_output: str) -> list:
 
         if int(pc_str, 16) < 0x01000000:
             continue
+        n += 1
 
         # Store: "mem <addr> <data>" with no register write. Spike prints the
         # data at the access width (0xaa = 1 byte, 0x00aa = 2, 8 digits = 4).
@@ -129,6 +137,7 @@ def parse_spike_output(spike_output: str) -> list:
                 mem_addr[2:].lower().zfill(8),
                 size,
                 mem_data[2:].lower().zfill(8),
+                n,
             ))
             continue
 
@@ -152,7 +161,7 @@ def parse_spike_output(spike_output: str) -> list:
         # Normalize value: strip 0x prefix, lowercase, zero-pad to 8 digits
         val_hex = val_str[2:].lower().zfill(8)
 
-        commits.append(("R", pc_hex, rd_num, val_hex))
+        commits.append(("R", pc_hex, rd_num, val_hex, n))
 
     return commits
 
@@ -163,11 +172,11 @@ def write_spike_trace(commits: list, out_path: Path) -> None:
     with open(out_path, "w") as f:
         for c in commits:
             if c[0] == "S":
-                _, pc_hex, addr_hex, size, data_hex = c
-                f.write(f"S {pc_hex} {addr_hex} {size} {data_hex}\n")
+                _, pc_hex, addr_hex, size, data_hex, n = c
+                f.write(f"S {pc_hex} {addr_hex} {size} {data_hex} {n}\n")
             else:
-                _, pc_hex, rd_num, val_hex = c
-                f.write(f"{pc_hex} {rd_num} {val_hex}\n")
+                _, pc_hex, rd_num, val_hex, n = c
+                f.write(f"{pc_hex} {rd_num} {val_hex} {n}\n")
 
 
 def main() -> int:

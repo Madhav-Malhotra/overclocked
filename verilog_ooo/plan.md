@@ -29,7 +29,7 @@ The OoO core (`verilog_ooo/`) is a **scoreboarding** design (not Tomasulo, no RO
 **Goal, in order:**
 1. Build and connect the five stages — **Fetch, Decode/Dispatch, Issue, Execute, Writeback** — and prove them on straight-line (branch-free) programs, with independent instructions really executing/completing out of order.
 2. Then decide and implement the scoreboard branching strategy.
-3. Then run the full `rv32-benchmarks` suites and integrate the sequence-number test logic from `hw/ooo_spike`.
+3. Then run the full `rv32-benchmarks` suites and add exact per-instruction matching against spike (Phase 8; trace-derived sequence numbers, the `hw/ooo_spike` idea without seq hardware).
 
 ### Ground rules (see also the repo-root `AGENTS.md` — keep obeying)
 - Never modify `verilog/` or `verilog_ss/`. **Copy** modules/harness pieces into `verilog_ooo/` instead.
@@ -57,7 +57,7 @@ These are the decisions every phase assumes. **Team-confirmed** items are fixed;
 
 | ID | Decision | Status |
 |---|---|---|
-| D1 | **Instruction identity = instr_status row index (`ist_idx`).** Tables are keyed by `ist_idx`, not by PC matching. **Sequence numbers are for testing only** — they must not drive any hardware decision (issue, writeback priority, memory ordering, clearing). A proof-of-concept of the seq-number test logic exists on the **`hw/ooo_spike`** branch (implemented in the scalar CPU); it is integrated into the OoO core later (Phase 8), test-only. | **Team-confirmed** |
+| D1 | **Instruction identity = instr_status row index (`ist_idx`).** Tables are keyed by `ist_idx`, not by PC matching. **Sequence numbers are for testing only** — they must not drive any hardware decision (issue, writeback priority, memory ordering, clearing). A proof-of-concept of the seq-number test logic exists on the **`hw/ooo_spike`** branch (implemented in the scalar CPU). **Phase 8 decision (2026-11-29):** the OoO core gets **no seq hardware**: dispatch is in order and never on a wrong path (D5), so the k-th dispatch in the trace *is* the k-th instruction of the program; the testbench-side compare uses that dispatch number as the sequence number (Phase 8). | **Team-confirmed** |
 | D2 | **Issue and writeback priority use PC.** Writeback picks the **smallest PC** among WB-ready instructions (the original spec rule); issue also picks the smallest-PC ready row. Both use one shared `min_pc_select` module (task 2.4a). **This is a priority rule, not program age:** once a backward branch has been taken, instructions from the next loop iteration (smaller PCs) can be in flight together with older instructions from the previous iteration (larger PCs). That only changes which ready instruction goes first (performance): correctness does not depend on the order — the WAW dispatch stall keeps one producer per register, the WAR check (D4) needs no age compare, and memory order (D6) uses a dispatch-order bit, not PC. (Phase 6 decision; an age matrix could give true oldest-first priority later, Phase 10.) | **Team-confirmed** (issue + WB) |
 | D3 | **Result holding.** Each FU keeps its result in an output register with a `done` flag until WB grants it. The FU row stays reserved (`busy_arr`) dispatch → WB, as `func_unit_status` already does. | Default |
 | D4 | **WAR check at WB.** A completing instruction writing `rd` waits while **any other reserved FU row has not yet read its operands, uses `rd` as a source, and that source's tag is 0** (i.e. it intends to read the *old* value from the RF). No age compare is needed because the WAW dispatch stall guarantees a single producer per register. | Default |
@@ -86,7 +86,7 @@ Every later phase needs a compile + sim check, so do this first.
   - `[W] pc we rd data` — **same format as the scalar `[W]` line** so `cmp_wb_spike.py` parsing can be reused
   - `[S] reason` optional stall reason (WAW / FU busy / buffer full / branch drain / WAR / mem order)
   
-  (No seq field yet — seq numbers arrive in Phase 8, test-only.)
+  (No seq field: Phase 8 uses the dispatch number from the trace as the sequence number.)
 - [x] **0.4 Program images.** Get a RISC-V toolchain (docker in `verilog/verif/scripts/docker/`, or local) and build `.x` + `.elf` with `rv32-benchmarks/individual-instructions/Makefile.new` and `simple-programs/Makefile`. Copy `verilog/verif/scripts/spike_trace_gen.py` for spike commit traces. Without a toolchain, hand-assemble tiny `.x` files for the Phase 5 tests.
 - [x] **0.5 OoO-aware compare** `verif/scripts/cmp_ooo_spike.py`: writebacks are out of program order, so compare **(a)** the per-register sequence of written values (must match spike exactly — the WAW stall keeps writes to one register ordered), **(b)** the final register file, **(c)** per-address store sequences. Exit 0/1.
 - [x] **0.6 Unit testbenches** (iverilog, `verilog_ooo/design/simple_testbenches/`): `reg_status_table_tb.v`, `instr_status_tb.v`, `func_unit_status_tb.v`. Self-checking (`$fatal` on mismatch); `make` in that directory runs all of them.
@@ -330,16 +330,21 @@ Starts only after Phase 5 is green. The current `br_busy` drain is a placeholder
 
 ---
 
-## Phase 8 — Integrate sequence-number test logic (from `hw/ooo_spike`)
+## Phase 8 — Exact per-instruction compare (trace-derived sequence numbers)
 
-Seq numbers are **testing infrastructure only** (D1).
+Replaces the original plan (port the `hw/ooo_spike` seq numbers into the RTL behind an `ifdef`, plus a lint guard). Decided 2026-11-29: not needed in hardware. Dispatch is in order and never on a wrong path (D5), so the k-th `[D]` line (rows and NONE no-ops) is the k-th instruction of the program, and every `[W]`/`[M]` already links to its `[D]` through its trailing `ist_idx` (Phase 6). That dispatch number is the sequence number. **No RTL change; the existing checks (a)–(c) stay.**
 
-- [ ] 8.1 Fetch `hw/ooo_spike` (not in this local clone yet — `git fetch` it) and read the scalar-CPU proof of concept: how seq is assigned, traced, and compared against spike.
-- [ ] 8.2 Port it to the OoO core behind a testbench/`ifdef` guard (e.g. `` `ifdef OOO_SEQ_TRACE``): assign seq at dispatch, carry it to FU rows/trace only, print it on `[D] [I] [X] [W]`.
-- [ ] 8.3 **Guard rule:** no hardware decision (issue select, WB select, WAR, memory order, clearing) may read a seq signal. Add a lint/grep check (e.g. in the `make lint` target) that seq signals appear only in trace/test code.
-- [ ] 8.4 Upgrade `cmp_ooo_spike.py` (or the ported compare from `hw/ooo_spike`) to match each `[W]` to its exact spike commit by seq.
+- [x] 8.1 `spike_trace_gen.py`: number every spike commit from `_start` (incl. instructions with no write) and append that commit number to each recorded line (`<pc> <rd> <value> <n>`, `S <pc> <addr> <size> <data> <n>`).
+- [x] 8.2 `cmp_ooo_spike.py`: new check **(d) exact per-instruction match** — every in-program core write (`[W]` with a register write, `[M]`) must equal the spike event with the same number (dispatch number = commit number: same pc, rd/value or addr/size/data), and every spike event must be matched by exactly one core event. Report the first mismatch in program order ("instruction #n at pc …"). Kept alongside (a) per-register sequences, (b) final values, (c) store order.
+- [x] 8.3 Check that (d) catches what (a)–(c) catch (mutated traces: wrong value, missing / extra write, swapped writes) and gives the first mismatch in program order.
 
-**Done when:** all Phase 5–7 tests pass with seq tracing on, and identically with it off.
+**Done when:** all suites pass `run_scripts.py` with (d) in place; the mutated traces fail with a per-instruction message.
+
+**Phase 8 as built (2026-11-29):**
+- **`spike_trace_gen.py`:** counts every committed instruction from `0x01000000` on (incl. no-write ones) and appends the commit number to each line; scalar fields stay first. Spike's last commit number equals the core's dispatch count (e.g. `ooo-loop` 36).
+- **`cmp_ooo_spike.py` check (d):** core register writes and stores keyed by dispatch number (`[W]`/`[M]` → `ist_idx` → its `[D]`, counting NONE no-op lines), spike events keyed by commit number; each must match (pc + rd/value or addr/size/data), spike events must each be matched once, a second write from one instruction fails. The first mismatch, in program order, is the first failure line ("first per-instruction mismatch: instruction #n: core …, spike …"). `--allow-truncated` accepts unmatched spike events past the core's last dispatch; `--skip-stores` skips stores in (d) too. PASS line says "exact per-instruction match". (a)–(c), the program-end rule and IPC are unchanged.
+- **8.3 mutated traces** (from `ooo-loop-mem`): wrong value, missing write, duplicated write, two registers' values swapped, and a `[W]` linked to the wrong `instr_status` row — all FAIL with an instruction number. The last one (right register and value, wrong instruction identity) passes (a)–(c) and is caught only by (d).
+- **Checks:** `python3 run_scripts.py` (all suites): lint no errors, 12/12 unit TBs, 76/76 PASS with the exact match. No RTL change.
 
 ---
 
@@ -350,7 +355,7 @@ in line with the finished core here, in one pass (AGENTS.md "build once" rule).
 
 - [ ] 9.0 **Review `control_signals.v` against `verilog/` and `verilog_ss/`** once the OoO core works end to end: every scalar control it does not carry has a documented OoO reason (header), and the encodings still match `alu.v` and `writeback.v`.
 - [ ] 9.1 **`verilog_ooo/CLAUDE.md`:** rewrite to describe the finished design — final stage behaviour, table fields, FU interfaces, issue/WB selection, WAR check, memory ordering, the chosen branching strategy, supported ISA (RV32I + MUL/DIV/DIVU), and the remaining limitations. Drop the interim "gaps" list; keep a short "known limitations" section.
-- [ ] 9.2 **`verilog_ooo/README.md`, `verif/README.md`, `rv32-benchmarks/README.md`:** final commands, final trace format (all `[F] [D] [I] [X] [M] [W] [S]` events defined in `design/signals.h`, `SIM_DONE` set), seq-trace option from Phase 8, pass/fail status of each suite.
+- [ ] 9.2 **`verilog_ooo/README.md`, `verif/README.md`, `rv32-benchmarks/README.md`:** final commands, final trace format (all `[F] [D] [I] [X] [M] [W] [S]` events defined in `design/signals.h`, `SIM_DONE` set), exact per-instruction compare (Phase 8), pass/fail status of each suite.
 - [ ] 9.3 **`design/signals.h`:** no `TODO(Phase N)` entries left; every macro points at a final signal.
 - [ ] 9.4 **Unit testbenches:** make every `design/simple_testbenches/*_tb.v` match final interfaces; remove checks of interim behaviour; `make unit_tests` all PASS.
 - [ ] 9.5 **Directed tests:** review `rv32-benchmarks/ooo-tests/` — branch-free restriction lifted (Phase 6), headers describe final expected OoO behaviour, `check_branch_free` target removed or kept only for the tests that need it.
@@ -391,7 +396,7 @@ Adds the IPC reporting of Phase 7 to the finished CPUs so all three can be compa
 | 1–3 | `make` in `design/simple_testbenches` (iverilog TBs) | All TBs PASS |
 | 4–5 | `python3 verilog_ooo/run_scripts.py` on `ooo-tests/` | All PASS |
 | 6–7 | `run_scripts.py` on `ooo-tests/`, `individual-instructions/`, `simple-programs/` | All PASS |
-| 8 | Same, with `OOO_SEQ_TRACE` on and off | Identical PASS |
+| 8 | `run_scripts.py` (all suites) with the exact per-instruction check (d) | All PASS; mutated traces fail with an instruction number |
 | 9 | `python3 run_scripts.py` + doc/TB review | All PASS; no TODOs left in docs/`signals.h` |
 | 11 | `run_scripts.py` in `verilog/`, `verilog_ss/`, `verilog_ooo/` | Each prints per-program and average IPC |
 
@@ -447,3 +452,4 @@ None currently.
 | 2026-11-29 | Phase 5 done | 10 directed branch-free tests in `ooo-tests/`, all PASS vs spike via `run_scripts.py --suite ooo` (11/11 with `ooo-smoke`); expected event order checked on the traces (see as-built). Cycles to the last program writeback (static instrs incl. pass sequence): alu-basic 115 (54), mul-overlap 45 (15), mcm 274 (28), raw-chain 145 (17), waw 82 (19), war 104 (21), fu-full 96 (17), buffer-full 71 (18), mem 160 (36), x0 47 (20). Finding: buffer-full stall unreachable without a branch in flight (5.8 note). |
 | 2026-11-29 | Phase 6 done | No prediction: drain at a branch, resolve in the branch FU, redirect with the target read in the resolve cycle (taken: target dispatches 2 cycles later); D6 dispatch-order bit replaces the PC compare (loop bug); D2 kept as priority only; `[B]` trace event, `ist_idx` on `[W]`/`[M]`, `cmp_ooo_spike.py` program end by dispatch order. 6 new tests; `run_scripts.py` all suites 76/76 PASS (existing benchmarks unmodified). Cycles to the final `ecall`'s dispatch (instructions dispatched): branch-btype 101 (37), jal-jalr 146 (36), loop 195 (37), branch-mul 156 (26), store-after-branch 80 (19), loop-mem 169 (35). |
 | 2026-11-29 | Phase 7 done | All suites 76/76 PASS vs spike, existing benchmarks unmodified. Fibonacci failure was the Makefile `TIMEOUT ?= 2000` (needs ~3300 cycles): default now 50000 like `verilog/`/`verilog_ss/`; truncated runs print a TIMEOUT hint. IPC per program reported by `cmp_ooo_spike.py`, average per suite and overall in the runner summary. Scalar/superscalar IPC recording + comparison moved to new Phase 11. |
+| 2026-11-29 | Phase 8 done (replaced) | Seq hardware port dropped: dispatch order = program order (in-order dispatch, no wrong path), so the trace's dispatch number is the sequence number. `spike_trace_gen.py` appends commit numbers; `cmp_ooo_spike.py` adds check (d), exact per-instruction match, first mismatch in program order; (a)–(c) kept. Mutated traces caught (incl. a wrong-instruction write that only (d) sees). All suites 76/76 PASS. No RTL change. |

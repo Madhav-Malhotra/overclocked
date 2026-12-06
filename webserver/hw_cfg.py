@@ -19,6 +19,7 @@ class OutputSignal(Enum):
     PC = SignalConfig("pc", 0x41230000)
     FD_PC = SignalConfig("fd_pc", 0x413C0000)
     FD_PC4 = SignalConfig("fd_pc4", 0x413D0000)
+    IMEM_DATA_OUT = SignalConfig("instruction", 0x41270000) # imem_data_out
     OPCODE_FD = SignalConfig("opcode_fd", 0x413E0000)
     ADDR_RD_FD = SignalConfig("addr_rd_fd", 0x413F0000)
     OPCODE_DX = SignalConfig("opcode_dx", 0x41400000)
@@ -43,6 +44,12 @@ class ControlSignal(Enum):
     # inputs
     CLK = SignalConfig("clk", 0x4122_0000)
     RST = SignalConfig("rst", 0x4121_0000)
+    # for loading the imem dynamically
+    IMEM_ADDR = SignalConfig("imem_addr", 0x4124_0000)
+    IMEM_CLK = SignalConfig("imem_clk", 0x4125_0000)
+    IMEM_DATA_IN = SignalConfig("imem_data_in", 0x4126_0000)
+    IMEM_ENABLE = SignalConfig("imem_enable", 0x4128_0000) # external imem enable
+    IMEM_RW = SignalConfig("imem_rw", 0x4129_0000)
 
 
 class Board:
@@ -59,12 +66,50 @@ class Board:
 
     def setup(self):
         # requires a design_1_wrapper.bit and design_1_wrapper.hwh in the same directory
-        ol = Overlay("design_1_wrapper.bit")
-        print(ol.ip_dict)
+        #ol = Overlay("design_1_wrapper.bit")
+        ol = Overlay("pipelined.bit")
+        #print(ol.ip_dict)
 
     def start(self):
         # RST is initially 1 (from Vivado)
         self.ctrl_mmios[ControlSignal.RST].write(OFFSET, 0x0)
+
+    def reset(self):
+        # RST is initially 1 (from Vivado)
+        self.ctrl_mmios[ControlSignal.RST].write(OFFSET, 0x1)
+
+    def _imemtick(self):
+        imemclk = self.ctrl_mmios[ControlSignal.IMEM_CLK]
+        imemclk.write(OFFSET, 0x1)
+        imemclk.write(OFFSET, 0x0)
+
+    def loadIMem(self, imem: list):
+        # imem should be hex representation of instructions. will be written as int below to gpio
+        base_addr = 0x0100_0000
+        # setup imem to write externally
+        # enable external control
+        self.ctrl_mmios[ControlSignal.IMEM_ENABLE].write(OFFSET, 0x1)
+        # set write mode
+        self.ctrl_mmios[ControlSignal.IMEM_RW].write(OFFSET, 0x1)
+        addr = base_addr
+        for i in imem:
+            print(hex(i), hex(addr))
+            # update addr, data_in, and then tick the imem clock to latch
+            self.ctrl_mmios[ControlSignal.IMEM_ADDR].write(OFFSET, addr)
+            self.ctrl_mmios[ControlSignal.IMEM_DATA_IN].write(OFFSET, i)
+            self._imemtick()
+            addr += 4
+        # clean up imem ext writing, prepare for regular CPU execution
+        # clear data_in
+        self.ctrl_mmios[ControlSignal.IMEM_DATA_IN].write(OFFSET, 0)
+        # reset addr
+        self.ctrl_mmios[ControlSignal.IMEM_ADDR].write(OFFSET, base_addr)
+        # set rw to read
+        self.ctrl_mmios[ControlSignal.IMEM_RW].write(OFFSET, 0x0)
+        # disable ext
+        self.ctrl_mmios[ControlSignal.IMEM_ENABLE].write(OFFSET, 0x0)
+        self._imemtick()
+        self.reset()
 
     def tick(self):
         clk = self.ctrl_mmios[ControlSignal.CLK]

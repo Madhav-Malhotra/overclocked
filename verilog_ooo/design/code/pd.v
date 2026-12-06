@@ -214,7 +214,7 @@ imemory imem (
 );
 
 
-/* DISPATCH STAGE: Decoder, Dispatcher, and the 3 tables?, look for WAW hazards */
+/* DISPATCH STAGE: decoder, in-order dispatch into the three scoreboard tables, WAW / structural / branch-drain stalls */
 
 always @(posedge clock) begin 
    if(reset) begin 
@@ -268,8 +268,8 @@ always @(posedge clock) begin
   else if (br_resolve) br_busy <= 0;
 end
 
-// FIRST; check fu table for space --> if full, stall
-// SECOND: Check the the reg_status_table for rd of decoded instruction --> if found, stall
+// Dispatch needs: a free instr_status row, a free FU row of the class, no
+// pending producer of rd (WAW), and no branch in flight (D5). Otherwise stall.
 wire ds_WAW_status = d_writes_rd && (ds_curr_WAW != 0);
 assign ds_en = d_valid && !ds_instr_buffer_full && (ds_assigned_fu_id != 0) && !ds_WAW_status && !br_busy;
 
@@ -298,7 +298,8 @@ instr_status # (
   .clock(clock),
   .reset(reset),
     
-  // input status in DS (can remove some of these values if they are unused)
+  // DS: decoded fields of the dispatching instruction (all kept in the row so the
+  // game/bridge can show the instruction; issue and writeback read their fields)
   .ds_en(ds_en),
   .ds_pc(d_pc),
   .ds_opcode(d_opcode),
@@ -360,7 +361,7 @@ functional_unit_status # (
     .ds_rs2_tag(ds_rs2_tag),
 
     // Issue select (cycle N): RF read addresses
-    .fu_ready(fu_ready),             // FU can accept an instruction (placeholder until Phase 3)
+    .fu_ready(fu_ready),             // per FU: it can accept an instruction (from the FUs)
     .iss_sel_valid(iss_sel_valid),
     .iss_sel_ist_idx(iss_sel_ist_idx),
     .iss_rf_rs1(iss_rf_rs1),

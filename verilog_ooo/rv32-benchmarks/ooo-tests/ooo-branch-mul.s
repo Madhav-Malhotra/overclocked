@@ -1,5 +1,5 @@
 # =============================================================================
-# ooo-branch-mul.s - a branch that depends on a slow MUL; buffer-full (6.5)
+# ooo-branch-mul.s - a branch that depends on a slow MUL; buffer-full
 #
 # Case 1/2: a BEQ/BNE whose operand is produced by a MUL (taken and not taken).
 # Case 3: five instructions wait on one MUL (MCM, LOAD, STORE, ALU, ALU_2 all

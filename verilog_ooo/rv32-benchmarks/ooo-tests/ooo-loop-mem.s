@@ -1,5 +1,5 @@
 # =============================================================================
-# ooo-loop-mem.s - memory order across loop iterations (plan.md 6.5, D6)
+# ooo-loop-mem.s - memory order across loop iterations (D6)
 #
 # Each iteration loads a counter word, adds one and stores it back; the store's
 # address comes from a MUL, so the store is still waiting when the backward

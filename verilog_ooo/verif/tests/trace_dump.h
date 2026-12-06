@@ -16,7 +16,8 @@
 //   [S] reason [reason...]                         dispatch stall started/changed
 //   [S] resume                                     dispatch stall ended
 //
-// All values are hex except size_bytes and the cycle number.
+// pc, instr, op1/op2, result, addr, data, target and [W]'s we/rd are hex;
+// ist_idx, fu, [D]'s rd/rs1/rs2/tags, taken, size_bytes and the cycle are decimal.
 // [W] keeps the scalar field order so verilog/verif/scripts tools can parse it.
 // The trailing ist_idx on [M]/[W] links the event to its [D] line (the last
 // [D] with that ist_idx): cmp_ooo_spike.py uses it to find the program end.

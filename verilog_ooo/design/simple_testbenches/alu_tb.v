@@ -7,8 +7,8 @@
 // afterwards, that it is held (fu_ready low) until wb_ready, and that
 // result_valid clears after it.
 // Covers: every selector (ADD..AND, NOP for LUI, DIV, DIVU) including DIV/DIVU
-// edge cases (divide by zero, INT_MIN / -1, negative operands); the old MUL
-// selector 11 returns 0 (multiply is only on array_mult, plan.md D7).
+// edge cases (divide by zero, INT_MIN / -1, negative operands). There is no
+// MUL selector: multiply only runs on array_mult (plan.md D7).
 // The opcode -> alu_sel / operand-select decode is tested in
 // control_signals_tb.
 // =============================================================================
@@ -41,7 +41,7 @@ module alu_tb;
   end
 
   localparam ADD = 0, SUB = 1, SLL = 2, SRL = 3, SRA = 4, SLT = 5, SLTU = 6,
-             XOR = 7, OR = 8, AND = 9, NOP = 10, OLD_MUL = 11, DIV = 12, DIVU = 13;  // alu_sel (as in alu.v)
+             XOR = 7, OR = 8, AND = 9, NOP = 10, DIV = 12, DIVU = 13;  // alu_sel (as in alu.v)
 
   reg clock = 0, reset = 1;
   reg        ex_valid = 0;
@@ -99,7 +99,6 @@ module alu_tb;
     run(DIV,     32'h8000_0000, 32'hFFFF_FFFF, 32'h8000_0000, "DIV INT_MIN/-1 = INT_MIN");
     run(DIVU,    32'hFFFF_FFFE, 32'd2,         32'h7FFF_FFFF, "DIVU unsigned");
     run(DIVU,    32'd7,         32'd0,         32'hFFFF_FFFF, "DIVU by zero = all ones");
-    run(OLD_MUL, 32'd6,         32'd7,         32'd0,         "old MUL selector returns 0 (no ALU multiply)");
 
     `TB_FINISH
   end

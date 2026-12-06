@@ -1,5 +1,5 @@
 # =============================================================================
-# ooo-loop.s - tight loops: the same PCs in flight again (plan.md 6.5)
+# ooo-loop.s - tight loops: the same PCs in flight again
 #
 # Loop 1: a 1-instruction-body countdown (backward BNE taken 5 times, then not
 # taken). Loop 2: each iteration starts a MUL into an accumulator; the next

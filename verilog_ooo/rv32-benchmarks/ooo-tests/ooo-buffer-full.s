@@ -1,10 +1,9 @@
 # =============================================================================
-# ooo-buffer-full.s - maximum occupancy of the scoreboard tables (5.8)
+# ooo-buffer-full.s - maximum occupancy of the scoreboard tables
 #
 # A MUL produces a base address; a load, a store and two ALU ops all depend on
 # it, so MCM, LOAD, STORE, ALU and ALU_2 are all reserved at once while the
-# MUL runs. Then more independent instructions follow. Contains NO branches or
-# jumps (plan.md D5).
+# MUL runs. Then more independent instructions follow. Branch-free.
 #
 # Expected OoO behaviour:
 #   - five instructions are in flight at once (one per non-branch FU), using

@@ -19,9 +19,20 @@ an FPGA (PYNQ-Z2) behind a web API.
 | `webserver/` | FastAPI service on the PYNQ-Z2 exposing CPU control/state |
 | `verilog/` | **5-stage pipelined** RV32I(+MUL) CPU — done |
 | `verilog_ss/` | **2-way superscalar** in-order CPU — done |
-| `verilog_ooo/` | **Out-of-order CPU using scoreboarding** — in progress (current focus) |
+| `verilog_ooo/` | **Out-of-order CPU using scoreboarding** — done (core complete; not yet integrated with the bridge/Unity) |
 
 ## Current focus: the out-of-order CPU (`verilog_ooo/`)
+
+**Status: complete** (plan.md Phases 0–9). Lint clean, 12/12 unit testbenches,
+and all 76 benchmarks (`ooo-tests`, `individual-instructions`,
+`simple-programs`, `superscalar-tests`) pass against spike with an exact
+per-instruction compare. The design is specified in `verilog_ooo/CLAUDE.md`.
+**Next steps:** bridge/Unity integration of the OoO core (`verilator/`,
+`bridge/`, `unity/`; coordinate with the team first), optional performance work
+(plan.md Phase 10: free an FU at completion, address-based load/store
+ordering, branch improvements), and IPC reporting for `verilog/` and
+`verilog_ss/` to compare the three cores (plan.md Phase 11, also coordinated
+with the team because it edits the finished CPUs).
 
 - **Microarchitecture:** scoreboarding — in-order fetch and dispatch,
   out-of-order issue, execute and writeback; three tables (instruction status,
@@ -38,9 +49,12 @@ an FPGA (PYNQ-Z2) behind a web API.
   unit and a single-cycle ALU multiply — do not add that parameter to the OoO
   core. `DIV`/`DIVU` execute in the ALU.
 - **Functional units:** branch, MCM, load, store, ALU, ALU_2 (FU ids 1–6; 0 = NONE).
-- **Plan and design decisions:** `verilog_ooo/plan.md` §1 (decisions D1–D8) and
-  its phases. Work phase by phase; each phase has a "done when" check. Branching
-  is designed and implemented only after all five stages are connected (Phase 6).
+- **Branches:** no prediction and no speculation — dispatch drains while a
+  branch/jump is in flight and resumes when it resolves in the branch FU; a
+  taken branch redirects fetch (plan.md D5, D9). There is no squash logic.
+- **Plan and design decisions:** `verilog_ooo/plan.md` §1 (decisions D1–D9) and
+  its phases. Change a decision there first, then the RTL. New work is planned
+  as a phase with a "done when" check.
 - **Sequence numbers are for testing only** — never use them in hardware decisions.
 
 ## Rules
@@ -148,13 +162,13 @@ Do not keep re-editing tests or docs after every small change.
 - **Tests:** write new tests against the behaviour and interfaces of the
   **fully complete scoreboarding CPU** (as specified in `plan.md`), so they do
   not need rewriting later. Directed programs go in
-  `rv32-benchmarks/ooo-tests/` and are checked against spike. Until branching
-  exists (Phase 6), they must be branch-free (`make check_branch_free`).
+  `rv32-benchmarks/ooo-tests/` and are checked against spike; each states its
+  expected out-of-order behaviour in its header comment.
 - **Unit testbenches** for a module are written or updated when that module's
   interface is final for the plan, not at every intermediate step.
 - **Documentation** (`verilog_ooo/CLAUDE.md`, `README.md`s, `verif/README.md`)
-  is refreshed once in the final documentation phase of `plan.md`, not after
-  every phase. During the work, record progress only in `plan.md`
+  is refreshed once at the end of a piece of work (as in `plan.md` Phase 9),
+  not after every phase. During the work, record progress only in `plan.md`
   (checkboxes and the status log).
 
 ## Commands (OoO core)
@@ -173,8 +187,11 @@ cd verilog_ooo && python3 run_scripts.py   # lint -> unit tests -> all benchmark
 
 Verification compares the core's event trace with spike using
 `verif/scripts/cmp_ooo_spike.py`. Because writeback is out of order, it compares
-per-register write sequences, final register values and the store order — not
-a commit-by-commit order. Trace format and flow: `verilog_ooo/verif/README.md`.
+per-register write sequences, final register values, the store order, and an
+exact per-instruction match (the k-th dispatch is the k-th instruction, since
+dispatch is in order and never speculative) — not a commit-by-commit order.
+Golden traces in `verif/golden_sim/` (`make diff_golden`) guard the cycle
+timing. Trace format and flow: `verilog_ooo/verif/README.md`.
 
 Tools: Verilator 5.x, Icarus Verilog, Python 3.9+, `spike`,
 `riscv64-unknown-elf-gcc` (or the Docker image in `verif/scripts/docker/`).
@@ -189,4 +206,5 @@ Tools: Verilator 5.x, Icarus Verilog, Python 3.9+, `spike`,
 - Commit or push only when asked. Work happens on the `hw/ooo` branch; PRs
   target `main` and use `pull_request_template.md`.
 - Bridge/Unity integration of the OoO core (`verilator/`, `bridge/`, `unity/`)
-  is out of scope until the core is complete; coordinate with the team first.
+  is the next step now that the core is complete; coordinate with the team
+  before starting it.

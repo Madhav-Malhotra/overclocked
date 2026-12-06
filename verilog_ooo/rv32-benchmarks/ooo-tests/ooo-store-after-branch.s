@@ -1,5 +1,5 @@
 # =============================================================================
-# ooo-store-after-branch.s - stores right after a branch (plan.md 6.5, D6)
+# ooo-store-after-branch.s - stores right after a branch (D6)
 #
 # Stores write memory in Execute (D6), so a store on the wrong side of a branch
 # must never reach the store FU. A store directly after a taken branch, after a

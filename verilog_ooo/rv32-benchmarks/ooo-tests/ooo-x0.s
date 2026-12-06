@@ -1,8 +1,8 @@
 # =============================================================================
-# ooo-x0.s - writes to x0 never change the RF or reg_status (plan.md 5.10)
+# ooo-x0.s - writes to x0 never change the RF or reg_status
 #
 # ALU, LUI, AUIPC, MUL and load instructions with rd = x0, mixed with readers
-# of x0. Contains NO branches or jumps (plan.md D5).
+# of x0. Branch-free.
 #
 # Expected OoO behaviour:
 #   - every [W] with rd = 0 has we = 0 (no RF write; cmp_ooo_spike.py fails on

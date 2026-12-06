@@ -1,10 +1,9 @@
 # =============================================================================
-# ooo-mcm.s - MUL on the MCM and DIV/DIVU on the ALUs (plan.md 5.3, D7, D7a)
+# ooo-mcm.s - MUL on the MCM and DIV/DIVU on the ALUs (D7, D7a)
 #
 # MUL with zero, negative, large and INT_MIN operands (low 32 bits of the
 # product). DIV/DIVU with divide-by-zero, signed overflow (INT_MIN / -1) and
-# rounding toward zero, placed right after a MUL. Contains NO branches or jumps
-# (plan.md D5).
+# rounding toward zero, placed right after a MUL. Branch-free.
 #
 # Expected OoO behaviour:
 #   - every MUL runs on the MCM (FU 2); MULs are serialised on that one FU: the

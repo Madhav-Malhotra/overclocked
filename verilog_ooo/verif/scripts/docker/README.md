@@ -15,7 +15,7 @@ Builds and runs the RISC-V verification environment in a container.
 ## Usage
 
 ```bash
-cd verilog/verif/scripts/docker
+cd verilog_ooo/verif/scripts/docker
 
 # First, build the image
 make build

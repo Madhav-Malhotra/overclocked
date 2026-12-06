@@ -1,6 +1,6 @@
 # RISC-V Benchmarks for ECE 320
 
-> **Out-of-order core note:** this README is shared with `verilog/` and `verilog_ss/`. For the OoO core, `make` targets are in `verilog_ooo/verif/scripts` (see `verilog_ooo/verif/README.md`). Until branching is implemented (plan.md Phase 6), only the branch-free tests in `ooo-tests/` can run to completion.
+> **Out-of-order core note:** this README is shared with `verilog/` and `verilog_ss/`. For the OoO core, `make` targets are in `verilog_ooo/verif/scripts` (see `verilog_ooo/verif/README.md`). All four suites (`ooo-tests`, `individual-instructions`, `simple-programs`, `superscalar-tests`; 76 benchmarks) pass on the OoO core. Because it writes registers back out of order, it is checked with `cmp_ooo_spike.py` (per-register sequences, stores, and an exact per-instruction match) instead of the commit-by-commit compare described under "Interpreting Results"; see the OoO notes there.
 
 This directory contains benchmarks for testing and verifying RV32I processor implementations. Benchmarks can be run both on your custom processor and on Spike (the official RISC-V ISS - Instruction Set Simulator) to verify correctness.
 
@@ -11,7 +11,7 @@ rv32-benchmarks/
 ├── individual-instructions/    # Single-instruction tests (rv32ui-p-*.s)
 ├── simple-programs/            # C program benchmarks (SimpleAdd, BubbleSort, etc.)
 ├── superscalar-tests/          # Tests written for the superscalar core (kept for reference)
-├── ooo-tests/                  # Out-of-order directed tests (branch-free until plan.md Phase 6)
+├── ooo-tests/                  # Out-of-order directed tests (expected OoO behaviour in each header)
 ├── riscv32.ld                  # Linker script for ISS compatibility
 ├── start.s                     # Minimal startup code for C programs
 └── README.md                   # This file
@@ -99,6 +99,17 @@ FAIL: rv32ui-p-sub (3 mismatches, 320 commits)  # Mismatch detected
 - Shows per-commit comparison of processor vs. Spike register writes
 - Each row: `[W]` commit index, status (OK/MISMATCH), PROC and SPIKE (pc, rd, value)
 - Mismatches indicate your processor computed different register values than expected
+
+**OoO core (`verilog_ooo/`):** the PASS line and the diff report differ:
+```
+PASS: ooo-loop (25 reg writes, 1 stores, exact per-instruction match, IPC 0.171 (36 instr / 211 cycles))
+FAIL: <bench>
+  - first per-instruction mismatch: instruction #n: core ..., spike ...
+```
+The report `verilog_ooo/verif/diffs/spike/<benchmark>.diff` has sections (a)
+per-register write sequences, (b) final register values, (c) stores in program
+order, (d) exact per-instruction match. Format and rules:
+`verilog_ooo/verif/README.md`.
 
 ---
 

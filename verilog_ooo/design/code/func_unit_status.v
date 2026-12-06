@@ -7,7 +7,7 @@
 //              numbers, pending producer tags, forwarded operand values and an
 //              `issued` flag.
 //
-//              Issue pipeline (plan.md task 2.4), one issue per cycle:
+//              Issue pipeline, one issue per cycle:
 //                cycle N   : select (comb) - the smallest-PC row that is
 //                            reserved, not issued, its FU ready, has no
 //                            pending tags and is not held back by memory

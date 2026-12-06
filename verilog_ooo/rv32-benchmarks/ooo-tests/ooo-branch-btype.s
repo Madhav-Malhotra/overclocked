@@ -1,5 +1,5 @@
 # =============================================================================
-# ooo-branch-btype.s - every B-type branch, taken and not taken (plan.md 6.5)
+# ooo-branch-btype.s - every B-type branch, taken and not taken
 #
 # BEQ, BNE, BLT, BGE, BLTU, BGEU, each once taken and once not taken, with
 # signed/unsigned edge operands (INT_MIN, -1, equal values). Every taken branch

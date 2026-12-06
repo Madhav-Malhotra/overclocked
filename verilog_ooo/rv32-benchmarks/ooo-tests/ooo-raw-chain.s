@@ -1,9 +1,9 @@
 # =============================================================================
-# ooo-raw-chain.s - RAW dependency chain through both ALUs and the MCM (5.4)
+# ooo-raw-chain.s - RAW dependency chain through both ALUs and the MCM
 #
 # Every instruction after the first reads the result of the one before it, so
 # the chain alternates producers: ALU -> ALU -> MCM -> ALU -> MCM -> ALU ...
-# Contains NO branches or jumps (plan.md D5).
+# Branch-free.
 #
 # Expected OoO behaviour:
 #   - each consumer dispatches with a non-zero tag ([D] rs*_tag = producer FU

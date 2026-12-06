@@ -25,8 +25,16 @@
 //                fu_ready     MCM can accept a MUL (not busy, no result held).
 //                result_valid Product computed; held until wb_ready (plan.md D3).
 //                wb_ready     Writeback takes the product this cycle.
-//              There is no hold/abort input: the OoO core does not squash
-//              instructions (branch handling is decided in plan.md Phase 6).
+//              There is no hold/abort input: the OoO core never squashes an
+//              instruction (no speculation: dispatch drains at a branch,
+//              plan.md D5).
+// Inputs:      clock, reset
+//              ex_valid     - a MUL is issued to the MCM this cycle
+//              op_a, op_b   - rs1 and rs2 values (latched at ex_valid)
+//              wb_ready     - writeback takes the product this cycle
+// Outputs:     fu_ready     - MCM can accept a MUL
+//              result_valid - product computed, waiting for writeback
+//              result       - low 32 bits of op_a * op_b
 // =============================================================================
 module array_mult #(
     parameter DATAW = 32

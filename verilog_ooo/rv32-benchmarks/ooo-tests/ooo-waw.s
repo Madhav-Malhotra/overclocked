@@ -1,9 +1,8 @@
 # =============================================================================
-# ooo-waw.s - write-after-write stalls at dispatch (plan.md 5.5)
+# ooo-waw.s - write-after-write stalls at dispatch
 #
 # Pairs of instructions that write the same rd: a slow MUL then a fast ALU op,
-# a load then an ALU op, and two ALU ops. Contains NO branches or jumps
-# (plan.md D5).
+# a load then an ALU op, and two ALU ops. Branch-free.
 #
 # Expected OoO behaviour:
 #   - the second writer of an rd stalls at dispatch ([S] waw) while the first

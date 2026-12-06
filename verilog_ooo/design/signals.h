@@ -29,7 +29,7 @@
 `define D_RS2       `CORE.d_addr_rs2
 `define D_RS1_TAG   `CORE.ds_rs1_tag
 `define D_RS2_TAG   `CORE.ds_rs2_tag
-// instr_status row index the dispatched instruction is written to (Phase 1, task 1.6)
+// instr_status row index the dispatched instruction is written to (its identity, plan.md D1)
 `define D_IST_IDX   `CORE.ds_ist_idx
 // NONE-class instruction (FENCE/unknown) consumed as a no-op without a table row
 `define D_NOP_VALID  (`CORE.d_valid && `CORE.ds_is_nop)

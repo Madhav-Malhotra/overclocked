@@ -1,10 +1,10 @@
 # =============================================================================
-# ooo-alu-basic.s - every RV32I ALU / immediate op + LUI/AUIPC (plan.md 5.1)
+# ooo-alu-basic.s - every RV32I ALU / immediate op + LUI/AUIPC
 #
 # Straight-line rewrite of the rv32ui ALU tests' arithmetic: R-type ops, I-type
 # ops and shifts on edge values (INT_MIN, INT_MAX, -1, sign bits, shift amounts
-# >= 32 that use only the low 5 bits), LUI and AUIPC. Contains NO branches or
-# jumps (plan.md D5); every register is written before it is read.
+# >= 32 that use only the low 5 bits), LUI and AUIPC. Branch-free; every
+# register is written before it is read.
 #
 # Expected OoO behaviour:
 #   - every op runs on ALU (FU 5) or ALU_2 (FU 6), one EX cycle each;

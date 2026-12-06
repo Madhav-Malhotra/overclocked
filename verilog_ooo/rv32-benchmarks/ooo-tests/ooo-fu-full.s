@@ -1,9 +1,9 @@
 # =============================================================================
-# ooo-fu-full.s - structural stall when no FU of the class is free (5.7)
+# ooo-fu-full.s - structural stall when no FU of the class is free
 #
 # Three independent ALU ops (two ALU rows), two independent MULs (one MCM),
 # two independent loads (one load FU) and two independent stores (one store
-# FU). Contains NO branches or jumps (plan.md D5).
+# FU). Branch-free.
 #
 # Expected OoO behaviour:
 #   - the third ALU op stalls at dispatch ([S] fu_busy) until ALU or ALU_2

@@ -1,10 +1,10 @@
 # =============================================================================
-# ooo-smoke.s - minimal branch-free smoke test for the OoO core (Phase 0)
+# ooo-smoke.s - minimal branch-free smoke test for the OoO core
 #
 # Exercises: ALU reg/imm ops, LUI/AUIPC, a RAW chain, an independent MUL
-# (MCM), and a store/load pair. Contains NO branches or jumps (plan.md D5).
+# (MCM), and a store/load pair. Branch-free.
 #
-# Expected OoO behaviour once Phases 1-4 are done:
+# Expected OoO behaviour:
 #   - the MUL (x10) completes ~33 cycles after issue; the independent adds
 #     that follow it (x11, x12) write back before it.
 #   - final registers match spike (cmp_ooo_spike.py).

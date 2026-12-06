@@ -1,10 +1,10 @@
 # =============================================================================
-# ooo-war.s - write-after-read holds a younger writer at writeback (5.6, D4)
+# ooo-war.s - write-after-read holds a younger writer at writeback (D4)
 #
 # An older reader waits for a slow producer (MUL) on one source and must read
 # the OLD value of another register from the RF. A younger, fast instruction
 # overwrites that register. Covered for an rs2 read by an ALU op and for the
-# store-data read (rs2) of a store. Contains NO branches or jumps (plan.md D5).
+# store-data read (rs2) of a store. Branch-free.
 #
 # Expected OoO behaviour:
 #   - the old values (x7 = 100, x9 = 0x55) are written at the start, so they

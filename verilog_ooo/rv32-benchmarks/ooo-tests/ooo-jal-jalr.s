@@ -1,5 +1,5 @@
 # =============================================================================
-# ooo-jal-jalr.s - JAL and JALR: redirect and link register (plan.md 6.5)
+# ooo-jal-jalr.s - JAL and JALR: redirect and link register
 #
 # JAL forward with a link register, JAL x0 (plain jump), JALR call/return
 # through ra, JALR with an odd offset (bit 0 of the target is cleared), JALR

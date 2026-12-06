@@ -1,7 +1,7 @@
 // =============================================================================
 // func_unit_status_tb - self-checking unit test for func_unit_status.v
 //
-// Exact-timing checks of the issue pipeline (plan.md task 2.4):
+// Exact-timing checks of the issue pipeline:
 //   cycle N   : iss_sel_valid / iss_sel_ist_idx / iss_rf_rs1/2 for the selected row
 //   cycle N+1 : iss_* (instruction + operands issued to its FU)
 // The register-file model below has the real one-edge read latency and a write

@@ -10,20 +10,32 @@
 //                Writeback - the instruction writing back this cycle (one per
 //                            cycle): register write enable and writeback
 //                            source select.
+//              The encodings (alu_sel, a_sel/b_sel REG/PC/IMM, wb_sel) are the
+//              scalar ones and match alu.v and writeback.v.
 //              OoO differences from the scalar file:
-//              - No pipeline registers (XM/MW): each stage's instruction is
-//                given directly (issue fields from pd.v, writeback opcode from
-//                instr_status).
-//              - No forwarding selects (MX/WX bypass): the scoreboard forwards
+//              - No pipeline registers (XM/MW) and so no clock input: each
+//                stage's instruction is given directly (issue fields from
+//                instr_status's issue read port, writeback opcode from its
+//                writeback read port, compare-cycle fields from branch_comp.v).
+//                The writeback controls decode wb_opcode instead of the
+//                scalar is_*_mw_r registers.
+//              - No forwarding selects: no MX_BYPASS/WX_BYPASS values of
+//                a_sel/b_sel, no branch_comp_data1_sel/branch_comp_data2_sel,
+//                and no addr_rs*_dx/addr_rd_xm inputs. The scoreboard forwards
 //                operands through producer tags (functional_unit_status).
-//              - No MUL selector: MUL runs on the MCM, array_mult.v (plan.md D7).
-//                ECALL is a bubble executed as an ADD of zeros (D8).
+//              - No MUL selector and no stall input / USE_MULTICYCLE_MULT
+//                parameter: MUL always runs on the MCM, array_mult.v, which
+//                is its own FU and never stalls a pipeline (plan.md D7).
+//              - ECALL is a bubble executed as an ADD of zeros (alu_sel = ADD,
+//                a_sel = REG -> x0, b_sel = IMM -> 0; plan.md D8); the scalar
+//                file gives it NOP.
 //              - No mem_rw: the store FU (store.v) writes memory for every
 //                instruction it receives.
 //              - Branch controls (br_un, br_taken, pc_sel) are decoded for the
 //                branch FU's compare cycle (cmp_opcode/cmp_funct3), not the
-//                issue cycle. pc_sel is for the fetch redirect (plan.md
-//                Phase 6; not connected yet).
+//                issue cycle. The fetch redirect uses the branch FU's
+//                registered outcome (plan.md D9), so pc_sel is kept for
+//                parity with the scalar file but is not connected in pd.v.
 // Inputs:      iss_opcode, iss_funct3, iss_funct7 - fields of the issuing instruction
 //              cmp_opcode, cmp_funct3 - fields of the instruction in the branch
 //                            FU's compare cycle
@@ -33,7 +45,8 @@
 //              reset
 // Outputs:     br_un       - unsigned compare for BLTU/BGEU
 //              br_taken    - branch/jump taken
-//              pc_sel      - fetch takes the branch target (Phase 6)
+//              pc_sel      - compare cycle: fetch would take the branch target
+//                            (unconnected: the redirect uses the registered outcome, D9)
 //              a_sel       - ALU input 1 select: REG (rs1) or PC
 //              b_sel       - ALU input 2 select: REG (rs2) or IMM
 //              alu_sel     - 4-bit ALU operation (encoding as in alu.v)

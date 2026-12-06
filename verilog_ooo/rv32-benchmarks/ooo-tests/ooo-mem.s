@@ -1,10 +1,9 @@
 # =============================================================================
-# ooo-mem.s - loads, stores and memory ordering (plan.md 5.9, D6)
+# ooo-mem.s - loads, stores and memory ordering (D6)
 #
 # Word/half/byte stores and loads (signed and unsigned), store then load of the
 # same address, load then store of the same address, and partial overlaps
-# (byte/half stores inside a word that is loaded back). Contains NO branches or
-# jumps (plan.md D5).
+# (byte/half stores inside a word that is loaded back). Branch-free.
 #
 # Expected OoO behaviour (D6: stores write memory in EX; ordering at issue):
 #   - [M] of a store comes before the [X] of any younger load of that address;

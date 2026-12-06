@@ -10,7 +10,7 @@ OoO copy of verilog/verif/scripts/spike_trace_gen.py. Differences:
   * appends the commit number n to each line: the instruction's position in
     program order (1 = first instruction at _start), counting EVERY committed
     instruction, also those with no write. cmp_ooo_spike.py matches it to the
-    core's dispatch number (plan.md Phase 8).
+    core's dispatch number.
 
 Output format (one recorded commit per line, program order):
   register write : <pc_hex> <rd_dec> <value_hex> <n>    e.g. 01000000 1 00000000 1

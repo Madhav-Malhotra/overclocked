@@ -16,7 +16,7 @@ apply. Instead this script checks three things:
   (c) Stores. The ordered list of (pc, addr, size, data) memory writes must
       equal spike's. Stores reach memory in program order in this design
       (one store FU, reserved dispatch -> WB, in-order dispatch).
-  (d) Exact per-instruction match (plan.md Phase 8). Dispatch is in order and
+  (d) Exact per-instruction match. Dispatch is in order and
       never on a wrong path, so the k-th [D] line (rows and NONE no-ops) is the
       k-th instruction of the program: its dispatch number is its sequence
       number. Each core register write / store is matched to the spike event

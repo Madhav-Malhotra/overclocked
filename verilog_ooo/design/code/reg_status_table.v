@@ -1,11 +1,25 @@
 // =============================================================================
 // Module:      reg_status_table
-// Description: Table with 32 entries, used to keep track of which FU is generating which output. Basically a hash table in hardware. 
-// Inputs:      clock        - clock
-//              ds_write_enable - enables write to addr_rd on rising edge
-//              ds_reg_id_in    - input used to address the table
-//              ds_fu_id_in     - written to table at address ds_reg_id_in
-// Outputs:     ds_fu_id_out    - read value of table at address ds_reg_id_in (registered)
+// Description: Register Status Table for the scoreboard. One entry per
+//              architectural register holding the FU id (producer tag) of
+//              the in-flight instruction that will write it; 0 (NONE) means
+//              no pending producer, the value is in the register file.
+//              Dispatch reads the entries of rd (WAW stall if non-zero) and
+//              of rs1/rs2 (their producer tags), and writes rd's entry;
+//              writeback clears rd's entry. x0 is never written: dispatch
+//              only writes when the instruction writes rd (decoder writes_rd
+//              excludes x0). Reads are combinational.
+// Inputs:      clock, reset    - reset clears every entry
+//              ds_check_rd, ds_check_rs1, ds_check_rs2 - registers looked up at dispatch
+//              ds_write_enable - dispatch writes entry ds_reg_id_in at the rising edge
+//              ds_reg_id_in    - rd of the dispatching instruction
+//              ds_fu_id_in     - its FU id (written to that entry)
+//              wb_clear_enable - writeback clears entry wb_clear_id at the rising edge
+//              wb_clear_id     - rd of the instruction writing back
+//                                (a same-edge dispatch write of the same entry wins)
+// Outputs:     ds_fu_id_out     - entry of ds_check_rd (WAW check)
+//              ds_fu_id_out_rs1 - entry of ds_check_rs1 (rs1 producer tag)
+//              ds_fu_id_out_rs2 - entry of ds_check_rs2 (rs2 producer tag)
 // =============================================================================
 
 module reg_status_table #(
@@ -44,7 +58,7 @@ integer i;
 
 initial begin
     for (i = 0; i < NUM_REGS; i = i + 1) begin
-        regs[i] = 0; // <-- hardocded functional id, 0 means empty
+        regs[i] = 0; // FU id 0 (NONE): no pending producer
     end
 end
 

@@ -1,8 +1,8 @@
 # Build OoO directed tests: *.s -> .elf (for Spike) + .x (for the core's $readmemh)
 # Same flow as ../individual-instructions/Makefile.new.
 #
-# Phase 0-5 rule (plan.md D5): tests must be BRANCH-FREE (no b*, jal, jalr, j,
-# call, ret) and end with the pass sequence (fence / la t0,tohost / sw / ecall).
+# Every test ends with the pass sequence (fence / la t0,tohost / sw 1 / ecall)
+# and states its expected out-of-order behaviour in its header comment.
 
 RISCV_PREFIX = riscv64-unknown-elf-
 CC      = $(RISCV_PREFIX)gcc
@@ -32,14 +32,7 @@ all: $(ELF_TARGETS) $(X_TARGETS)
 %.dis: %.elf
 	$(OBJDUMP) -d $< > $@
 
-# Fail if any test contains a control-transfer instruction (until Phase 6)
-check_branch_free: $(ELF_TARGETS)
-	@bad=0; for e in $(ELF_TARGETS); do \
-	  if $(OBJDUMP) -d $$e | grep -qE '\s(beq|bne|blt|bge|bltu|bgeu|beqz|bnez|blez|bgez|bltz|bgtz|jal|jalr|j|jr|ret|call)\s'; then \
-	    echo "  BRANCH FOUND: $$e"; bad=1; fi; done; \
-	[ $$bad -eq 0 ] && echo "All ooo tests are branch-free"
-
 clean:
 	rm -f *.elf *.x *.bin *.dis
 
-.PHONY: all clean check_branch_free
+.PHONY: all clean

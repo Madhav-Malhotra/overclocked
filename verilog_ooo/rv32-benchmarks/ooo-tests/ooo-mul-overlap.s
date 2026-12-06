@@ -1,9 +1,8 @@
 # =============================================================================
-# ooo-mul-overlap.s - independent ALU work completes under a MUL (plan.md 5.2)
+# ooo-mul-overlap.s - independent ALU work completes under a MUL
 #
 # A MUL (MCM, FU 2, ~34 cycles) is followed by a run of ALU instructions that
-# do not depend on it, then one instruction that does. Contains NO branches or
-# jumps (plan.md D5).
+# do not depend on it, then one instruction that does. Branch-free.
 #
 # Expected OoO behaviour:
 #   - the MUL (x3) dispatches and issues first;

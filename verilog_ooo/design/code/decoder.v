@@ -15,6 +15,19 @@
 //              is_u_type_w - high when instruction is U-type (for stall logic)
 //              is_j_type_w - high when instruction is J-type (for stall logic)
 //              is_i_type_w - high when instruction is I-type (for stall logic)
+//              uses_rs1    - rs1 is a real source (not x0) (OoO: scoreboard tags, WAR check)
+//              uses_rs2    - rs2 is a real source (not x0)
+//              writes_rd   - the instruction writes rd (not x0) (OoO: WAW stall, reg_status)
+//              fu_id       - FU class: BRANCH, MCM, LOAD, STORE, ALU or NONE
+//
+//              OoO differences from verilog/design/code/decoder.v: only the
+//              outputs uses_rs1, uses_rs2, writes_rd and fu_id (and the FUW
+//              parameter) are added. FU classes (same ids as
+//              func_unit_status.v and pd.v): B-type/JAL/JALR -> BRANCH; MUL
+//              -> MCM (plan.md D7); DIV/DIVU -> ALU (D7a); loads -> LOAD;
+//              stores -> STORE; ALU, ALU-immediate, LUI/AUIPC and ECALL (a
+//              bubble, D8: no sources, no rd) -> ALU; FENCE and anything
+//              else -> NONE (dispatched as a no-op without a table row).
 // =============================================================================
 module decoder #(
     parameter DATAW  =  32,

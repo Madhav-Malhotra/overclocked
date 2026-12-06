@@ -5,7 +5,7 @@
 // instruction class the ALU executes - R-type and I-type ALU ops (incl.
 // SUB/SRA/SRAI via funct7), LUI, AUIPC, DIV/DIVU, ECALL (ADD of zeros, D8) -
 // and the PC/IMM selects for branches, JAL, JALR, loads, stores.
-// Branch controls (instruction in the branch FU's compare cycle): br_un for
+// Branch controls (issuing instruction, branch FU EX cycle): br_un for
 // BLTU/BGEU only; br_taken / pc_sel for every B-type condition with the
 // comparator results that make it taken and not taken; JAL/JALR always taken;
 // non-branch instructions never taken.
@@ -53,8 +53,6 @@ module control_signals_tb;
   reg [6:0]  iss_funct7 = 0;
   reg [6:0]  wb_opcode = 0;
   reg [4:0]  wb_rd = 0;
-  reg [6:0]  cmp_opcode = 0;    // branch FU compare-cycle instruction
-  reg [2:0]  cmp_funct3 = 0;
   reg        br_eq = 0, br_lt = 0;
   wire [1:0] a_sel, b_sel, wb_sel;
   wire [3:0] alu_sel;
@@ -62,7 +60,7 @@ module control_signals_tb;
 
   control_signals dut (
     .reset(reset), .iss_opcode(iss_opcode), .iss_funct3(iss_funct3), .iss_funct7(iss_funct7),
-    .cmp_opcode(cmp_opcode), .cmp_funct3(cmp_funct3), .br_eq(br_eq), .br_lt(br_lt),
+    .br_eq(br_eq), .br_lt(br_lt),
     .wb_opcode(wb_opcode), .wb_rd(wb_rd),
     .br_taken(br_taken), .pc_sel(pc_sel), .br_un(br_un),
     .a_sel(a_sel), .b_sel(b_sel), .alu_sel(alu_sel), .reg_wen(reg_wen), .wb_sel(wb_sel));
@@ -87,11 +85,11 @@ module control_signals_tb;
     end
   endtask
 
-  // Branch controls for the compare-cycle instruction with comparator results eq/lt
+  // Branch controls for the issuing instruction with comparator results eq/lt
   task br(input [6:0] op, input [2:0] f3, input eq, input lt, input exp_un, input exp_taken,
           input [255:0] msg);
     begin
-      cmp_opcode = op; cmp_funct3 = f3; br_eq = eq; br_lt = lt; #1;
+      iss_opcode = op; iss_funct3 = f3; br_eq = eq; br_lt = lt; #1;
       `CHECK(br_un, exp_un, msg)
       `CHECK(br_taken, exp_taken, msg)
       `CHECK(pc_sel, exp_taken, msg)
@@ -99,7 +97,7 @@ module control_signals_tb;
   endtask
 
   initial begin
-    // --- branch controls (compare cycle)
+    // --- branch controls (issuing instruction)
     br(OP_BRANCH, 3'h0, 1, 0, 0, 1, "BEQ taken when eq");
     br(OP_BRANCH, 3'h0, 0, 1, 0, 0, "BEQ not taken when !eq");
     br(OP_BRANCH, 3'h1, 0, 0, 0, 1, "BNE taken when !eq");

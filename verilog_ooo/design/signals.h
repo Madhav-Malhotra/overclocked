@@ -75,12 +75,12 @@
 `define W_DATA      `CORE.wb_data
 `define W_IST_IDX   `CORE.wb_ist_idx               // instr_status row of the writing-back instruction
 
-// ----- [B] branch resolved: the in-flight branch/jump's outcome is used (D9) --
-// Printed in the cycle the branch FU's outcome first counts: dispatch resumes
-// at the next edge; if taken, fetch restarts at the target.
+// ----- [B] branch resolved: fetch continues on the right path (D9) ---------
+// Every branch/jump (B-type, JAL, JALR): printed in its branch FU EX cycle
+// (dispatch resumes at the next edge; if taken, fetch restarts at the target).
 `define B_VALID     `CORE.br_resolve
-`define B_PC        `CORE.funcStatus.pc_arr[0]   // branch FU row (FU id 1 = BRANCH)
-`define B_TAKEN     `CORE.branch_outcome_taken
+`define B_PC        `CORE.iss_pc
+`define B_TAKEN     `CORE.br_redirect
 `define B_TARGET    `CORE.br_target
 
 // ----- [S] dispatch stall reasons -------------------------------------------

@@ -7,10 +7,13 @@ layout as the scalar (`verilog/`) and superscalar (`verilog_ss/`) cores.
 ISA: RV32I plus `MUL` (multicycle multiplier), `DIV` and `DIVU`. Six functional
 units (branch, multiplier, load, store, two ALUs) execute concurrently; fetch,
 dispatch, issue and writeback each handle one instruction per cycle. Branches
-are not predicted: dispatch waits for each branch to resolve.
+are not predicted: dispatch waits for each branch or jump to resolve in
+the branch FU's one EX cycle. A store
+issues once its address is known and waits in its FU for its data; a younger
+load to other bytes may read memory before it.
 
-> **Status:** complete. Lint clean, 12/12 unit testbenches and all 76
-> benchmarks (`ooo-tests` 17, `individual-instructions` 41, `simple-programs`
+> **Status:** complete. Lint clean, 12/12 unit testbenches and all 77
+> benchmarks (`ooo-tests` 18, `individual-instructions` 41, `simple-programs`
 > 10, `superscalar-tests` 8) pass against spike with an exact per-instruction
 > compare. Design specification: `CLAUDE.md`. Decisions and build history:
 > `plan.md`.

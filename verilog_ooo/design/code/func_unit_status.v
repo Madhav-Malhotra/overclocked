@@ -10,8 +10,10 @@
 //              Issue pipeline, one issue per cycle:
 //                cycle N   : select (comb) - the smallest-PC row that is
 //                            reserved, not issued, its FU ready, has no
-//                            pending tags and is not held back by memory
-//                            order (D6, below) (min_pc_select, D2). Its rs1/rs2
+//                            pending tags (the STORE row: no pending rs1 tag,
+//                            its data may still be pending - split store, D6)
+//                            and is not held back by memory order (D6,
+//                            below) (min_pc_select, D2). Its rs1/rs2
 //                            numbers drive the register-file read addresses.
 //                edge  N   : RF latches the read data; the row is marked
 //                            issued; iss_valid/iss_row_idx registered.
@@ -43,6 +45,9 @@
 //              iss_sel_valid, iss_sel_ist_idx - row selected this cycle (for instr_status)
 //              iss_rf_rs1, iss_rf_rs2         - RF read addresses for the selected row
 //              iss_*                   - the row issuing to its FU this cycle
+//              store_data_pending - the STORE row's rs2 (data) still waits on its producer
+//              store_fwd_data     - the STORE row's rs2 value captured from a broadcast
+//              store_older_than_load - the reserved store was dispatched before the reserved load
 // =============================================================================
 module functional_unit_status #(
     parameter DATAW = 32,
@@ -98,6 +103,13 @@ module functional_unit_status #(
     output              iss_writes_rd,      // it writes rd at writeback
     output [DATAW-1:0]  iss_op1,            // rs1 value (forwarded or read from the RF)
     output [DATAW-1:0]  iss_op2,            // rs2 value (forwarded or read from the RF)
+
+    // ====================
+    // Store data + memory order (store.v / load.v, split store, D6)
+    // ====================
+    output              store_data_pending, // STORE row: rs2 still waits on its producer's writeback
+    output [DATAW-1:0]  store_fwd_data,     // STORE row: rs2 value captured from the writeback broadcast
+    output reg          store_older_than_load, // the reserved store was dispatched before the reserved load
 
     // ====================
     // Writeback broadcast
@@ -178,29 +190,30 @@ end
 // neither source waits on a producer tag, and memory order allows it (D6).
 // Among those, the smallest PC wins.
 //
+// The STORE row needs only its address source (rs1): its data (rs2) may still
+// wait on a producer; the store FU holds the address until the data arrives
+// (split store, plan.md D6).
+//
 // Memory order (plan.md D6): stores write memory in Execute, so a load may not
-// issue while an older store is reserved and has not issued (memory RAW), and
-// a store may not issue while an older load is reserved and has not issued
-// (memory WAR). Older = dispatched first (store_older_than_load, written at
-// dispatch below), not smaller PC: PCs are not in program order across loop
-// iterations. `issued_arr` is the "executed" bit: the load and
-// store FUs have the same timing (two EX cycles: address, then memory), so a
-// row selected in cycle N accesses memory in N+2, while the younger access
-// (selected in N+1 at the earliest) reaches memory in N+3 - after the older
-// one.
+// issue while an older store is reserved and has not issued - its address is
+// not known yet (memory RAW; once it has issued, load.v waits in its memory
+// cycle only if the store has not written and the bytes overlap). A store may
+// not issue while an older load is reserved and has not issued (memory WAR):
+// the load then reads memory no later than the store's EX cycle 2. Older =
+// dispatched first (store_older_than_load, written at dispatch below), not
+// smaller PC: PCs are not in program order across loop iterations.
 // Store -> store order is automatic (one store FU, reserved until writeback).
 reg [NUM_FU-1:0]       row_can_issue; // row i can issue this cycle
 wire [NUM_FU*DATAW-1:0] row_pc_flat; // pc_arr flattened for min_pc_select
 wire [FUW-1:0]          issue_sel_row; // row selected for issue this cycle (valid with iss_sel_valid)
 
-reg  store_older_than_load;  // the reserved store was dispatched before the reserved load (dispatch order, D6)
 wire load_waits_for_store  = busy_arr[STORE-1] && !issued_arr[STORE-1] && store_older_than_load;   // memory RAW
 wire store_waits_for_load  = busy_arr[LOAD-1]  && !issued_arr[LOAD-1]  && !store_older_than_load;  // memory WAR
 
 always @(*) begin
     for (i = 0; i < NUM_FU; i = i + 1) begin
         row_can_issue[i] = busy_arr[i] && !issued_arr[i] && fu_ready[i] &&
-                           rs1_tag_arr[i] == NONE && rs2_tag_arr[i] == NONE;
+                           rs1_tag_arr[i] == NONE && (rs2_tag_arr[i] == NONE || i == STORE-1);
     end
     if (load_waits_for_store) row_can_issue[LOAD-1]  = 1'b0;
     if (store_waits_for_load) row_can_issue[STORE-1] = 1'b0;
@@ -323,6 +336,10 @@ end
 // WRITEBACK SELECT INPUTS + READ PORT
 // ====================
 assign fu_pc      = row_pc_flat;
+
+// Store data for the store FU (split store, D6)
+assign store_data_pending = rs2_tag_arr[STORE-1] != NONE;
+assign store_fwd_data     = rs2_fwd_data_arr[STORE-1];
 assign wb_rd      = rd_arr[wb_row_index];
 assign wb_ist_idx = ist_idx_arr[wb_row_index];
 

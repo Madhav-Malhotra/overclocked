@@ -9,6 +9,9 @@
 // size-selected, sign/zero-extended value is registered (result_valid) and
 // held (fu_ready low) until wb_ready; it does not change when memory changes
 // afterwards.
+// Memory RAW (plan.md D6): with an older store's write pending, the load
+// holds its memory cycle (no read, no result) while their byte ranges overlap
+// and reads once the write is done; with no overlap it reads at once.
 // Covers: LW, LB/LBU (negative byte), LH/LHU (negative half), every byte
 // position, positive and negative offsets.
 // =============================================================================
@@ -48,6 +51,9 @@ module load_tb;
   reg [31:0] idata1 = 0, idata2 = 0, pc = 0;
   reg [2:0]  funct3 = 0;
   reg        wb_ready = 0;
+  reg        older_store_pending = 0;      // an older store holds its address, not written yet
+  reg [31:0] older_store_address = 0;      // its address
+  reg [1:0]  older_store_size = 0;         // its size (0 byte, 1 half, 2 word)
   wire       fu_ready, result_valid;
   wire [31:0] result;
   wire        dmem_r_en;
@@ -57,6 +63,8 @@ module load_tb;
   load dut (
     .clock(clock), .reset(reset),
     .ex_valid(ex_valid), .idata1(idata1), .idata2(idata2), .pc(pc), .funct3(funct3), .fu_ready(fu_ready),
+    .older_store_pending(older_store_pending), .older_store_address(older_store_address),
+    .older_store_size(older_store_size),
     .dmem_r_en(dmem_r_en), .dmem_r_pc(dmem_r_pc), .dmem_r_access_size(dmem_r_access_size),
     .dmem_r_address(dmem_r_address), .dmem_r_data(dmem_r_data),
     .result_valid(result_valid), .result(result), .wb_ready(wb_ready));
@@ -95,6 +103,36 @@ module load_tb;
     end
   endtask
 
+  // Memory RAW check (plan.md D6): a load of `f3` at `addr` while an older store
+  // of size `st_size` at `st_addr` is pending. If `exp_wait`, the load must hold
+  // its memory cycle (no read, no result) until the store's write is done, then
+  // read; otherwise it reads at once.
+  task raw_check(input [31:0] addr, input [2:0] f3, input [31:0] st_addr, input [1:0] st_size,
+                 input exp_wait, input [255:0] msg);
+    integer w;  // wait-cycle counter
+    begin
+      `CHECK(fu_ready, 1'b1, "load FU ready before issue")
+      older_store_pending = 1; older_store_address = st_addr; older_store_size = st_size;
+      idata1 = addr; idata2 = 0; pc = 32'h0100_0200; funct3 = f3;
+      ex_valid = 1; tick; ex_valid = 0;
+      if (exp_wait) begin
+        for (w = 0; w < 3; w = w + 1) begin
+          `CHECK(dmem_r_en, 1'b0, msg)
+          `CHECK(fu_ready, 1'b0, "load FU busy while it waits")
+          tick;
+          `CHECK(result_valid, 1'b0, msg)
+        end
+        older_store_pending = 0; #1;   // the store's write has landed
+      end
+      `CHECK(dmem_r_en, 1'b1, msg)
+      `CHECK(dmem_r_address, addr, "reads at its own address")
+      tick;
+      `CHECK(result_valid, 1'b1, msg)
+      older_store_pending = 0;
+      wb_ready = 1; tick; wb_ready = 0;
+    end
+  endtask
+
   initial begin
     // word at BASE+0x100 = 0x80FF017F (bytes 7F 01 FF 80), word at +0x104 = 0x12345678
     #1;
@@ -122,6 +160,20 @@ module load_tb;
     dmem.mem[32'h104] = 8'h00;
     tick;
     `CHECK(result, 32'h1234_5678, "held value unchanged by a later memory change")
+    wb_ready = 1; tick; wb_ready = 0;
+
+    // --- memory RAW check against an older pending store (byte ranges)
+    raw_check(BASE + 32'h100, LW,  BASE + 32'h100, 2'd2, 1, "LW waits: same word as the pending SW");
+    raw_check(BASE + 32'h100, LW,  BASE + 32'h103, 2'd0, 1, "LW waits: pending SB on its last byte");
+    raw_check(BASE + 32'h102, LH,  BASE + 32'h100, 2'd1, 0, "LH of bytes 2..3 does not wait for SH of bytes 0..1");
+    raw_check(BASE + 32'h100, LB,  BASE + 32'h101, 2'd0, 0, "LB byte 0 does not wait for SB byte 1");
+    raw_check(BASE + 32'h104, LW,  BASE + 32'h100, 2'd2, 0, "LW of the next word does not wait");
+    raw_check(BASE + 32'h0FC, LW,  BASE + 32'h100, 2'd2, 0, "LW of the previous word does not wait");
+    raw_check(BASE + 32'h102, LW,  BASE + 32'h105, 2'd0, 1, "misaligned LW (bytes 2..5) waits for SB byte 5");
+    raw_check(BASE + 32'h102, LW,  BASE + 32'h106, 2'd0, 0, "misaligned LW (bytes 2..5) does not wait for SB byte 6");
+    raw_check(BASE + 32'h101, LH,  BASE + 32'h0FE, 2'd2, 1, "misaligned SW (bytes FE..101) overlaps LH byte 101");
+    older_store_pending = 0;
+    do_load(BASE + 32'h100, 32'd0, LW, 32'h80FF_017F, "no wait when the store is not pending (younger or done)");
 
     `TB_FINISH
   end

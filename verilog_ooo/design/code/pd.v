@@ -15,18 +15,21 @@
 //              store (both on dmemory), branch_comp (branch) - each
 //              holding its result (result_valid) until writeback takes it
 //              (fu_wb_ready). control_signals.v decodes the issuing
-//              instruction (ALU op and input selects), the branch FU's
-//              compare-cycle instruction (taken) and the instruction writing
-//              back (register write enable, writeback source); load.v/store.v
-//              take the size and sign from funct3.
+//              instruction (ALU op, input selects, branch taken / pc_sel) and
+//              the instruction writing back (register write enable,
+//              writeback source); load.v/store.v take the size and sign from
+//              funct3. A store issues once its address is ready and waits in
+//              its FU for its data; a load waits in its memory cycle only for
+//              an older store's pending write to overlapping bytes (D6).
 //              Writeback (writeback.v): one FU per cycle, the smallest-PC
 //              result that is not WAR-blocked; it writes the RF, broadcasts
 //              its tag/value, and frees its table rows.
 //              Branches (plan.md D5, D9): no prediction. Dispatch drains
-//              while a branch/jump is in flight (br_busy) and resumes when it
-//              resolves in the branch FU; a taken branch redirects fetch to
-//              its target and drops the held fall-through instructions. Its
-//              writeback only writes JAL/JALR's rd (pc+4) and frees its rows.
+//              while a branch/jump (B-type, JAL, JALR) is in flight (br_busy)
+//              and resumes when it resolves in the branch FU's EX cycle; a
+//              taken branch redirects fetch to its target and drops the held
+//              fall-through instruction. Its writeback only writes JAL/JALR's
+//              rd (pc+4) and frees its rows.
 // Inputs:      clock - processor clock
 //              reset - synchronous reset; returns PC to BASE_ADDR
 // Outputs:     (none - all state is internal; testbench probes internal signals)
@@ -151,17 +154,14 @@ wire [1:0]        wb_sel;               // writeback: source select for writebac
 wire [DATAW-1:0]  alu_in1;              // ALU input 1 of the issuing instruction (rs1 value or PC)
 wire [DATAW-1:0]  alu_in2;              // ALU input 2 of the issuing instruction (rs2 value or immediate)
 wire [6:0]        wb_opcode;            // opcode of the instruction writing back (instr_status read port)
-wire              br_un;                // branch FU compare cycle: unsigned compare (BLTU/BGEU)
-wire              br_eq;                // branch FU compare cycle: rs1 == rs2
-wire              br_lt;                // branch FU compare cycle: rs1 < rs2
-wire              br_taken;             // branch FU compare cycle: branch/jump taken
-wire              pc_sel;               // compare-cycle taken select (scalar control; the redirect uses the registered outcome, D9)
-wire [6:0]        br_cmp_opcode;        // opcode of the instruction in the branch FU's compare cycle
-wire [2:0]        br_cmp_funct3;        // its funct3
-wire              branch_outcome_taken; // registered outcome of the branch FU: taken (held until writeback)
-wire              br_resolve;           // the in-flight branch resolves this cycle (first cycle of its outcome, D9)
+wire              br_un;                // branch FU EX cycle: unsigned compare (BLTU/BGEU)
+wire              br_eq;                // branch FU EX cycle: rs1 == rs2
+wire              br_lt;                // branch FU EX cycle: rs1 < rs2
+wire              br_taken;             // issuing branch/jump is taken (scalar control, as in the scalar harness)
+wire              pc_sel;               // issuing branch/jump takes its target (redirect when it is the in-flight branch, D9)
+wire              br_resolve;           // the in-flight branch/JALR is in the branch FU's EX cycle: it resolves now (D9)
 wire              br_redirect;          // it is taken: fetch restarts at br_target, held fall-through dropped
-wire [DATAW-1:0]  br_target;            // target PC of the resolving branch (branch FU result)
+wire [DATAW-1:0]  br_target;            // target PC of the resolving branch (branch FU ex_target)
 
 // A sel / B sel definitions (as in control_signals.v)
 localparam REG = 2'b00;
@@ -177,6 +177,14 @@ wire [DATAW-1:0]  dmem_w_pc;            // PC of that store
 wire [1:0]        dmem_w_access_size;   // its size
 wire [DATAW-1:0]  dmem_w_address;       // its effective address
 wire [DATAW-1:0]  dmem_w_data;          // data to write (rs2 value)
+
+// Execute: split store and memory RAW check (D6)
+wire              store_data_pending;   // the store's data (rs2) still waits on its producer
+wire [DATAW-1:0]  store_fwd_data;       // the store's data captured from the writeback broadcast
+wire              store_older_than_load;// the reserved store was dispatched before the reserved load
+wire              store_pending_write;  // the store FU holds its address, memory not written yet
+wire [DATAW-1:0]  store_pending_address;// that address
+wire [1:0]        store_pending_size;   // its access size
 
 
 /* FETCH STAGE: Imemory */
@@ -221,7 +229,7 @@ always @(posedge clock) begin
      d_pc <= 0;  
      d_valid <= 0;
   end else if (br_redirect) begin
-    d_valid <= 0;                 // drop the held fall-through instruction (D9)
+    d_valid <= 0;                 // drop the fall-through instruction (D9)
   end else if (!ds_stall)begin 
     d_pc <= f_instr_pc;
     d_valid <= f_valid;
@@ -252,15 +260,16 @@ decoder #(
   .fu_id(d_fu_id)
 );
 
-// Branch drain (D5): block dispatch while a branch/jump is in flight. It
-// resolves in the branch FU (D9): the first cycle its outcome is valid while
-// br_busy is set (a later branch cannot dispatch before this one writes back:
-// the branch FU row is reserved until then, so the outcome seen here is always
-// the in-flight branch's). The drain is released at that edge; a taken branch
-// also redirects fetch (fetch and decode blocks above).
-assign br_resolve  = br_busy && fu_result_valid[BRANCH-1];
-assign br_redirect = br_resolve && branch_outcome_taken;
-assign br_target   = fu_result[(BRANCH-1)*DATAW +: DATAW];
+// Branch drain (D5): block dispatch while a branch/jump (B-type, JAL, JALR)
+// is in flight. It resolves in the branch FU's EX cycle (D9): the cycle the branch
+// FU receives it while br_busy is set (a later branch cannot dispatch before
+// this one writes back: the branch FU row is reserved until then, so the
+// instruction seen here is always the in-flight branch). pc_sel (decoded for
+// the issuing instruction) and the FU's ex_target give the outcome. The drain
+// is released at that edge; a taken branch also redirects fetch (fetch and
+// decode blocks above).
+assign br_resolve  = br_busy && fu_iss_valid[BRANCH-1];
+assign br_redirect = br_resolve && pc_sel;
 
 always @(posedge clock) begin
   if (reset) br_busy <= 0;
@@ -269,7 +278,7 @@ always @(posedge clock) begin
 end
 
 // Dispatch needs: a free instr_status row, a free FU row of the class, no
-// pending producer of rd (WAW), and no branch in flight (D5). Otherwise stall.
+// pending producer of rd (WAW), and no branch/jump in flight (D5). Otherwise stall.
 wire ds_WAW_status = d_writes_rd && (ds_curr_WAW != 0);
 assign ds_en = d_valid && !ds_instr_buffer_full && (ds_assigned_fu_id != 0) && !ds_WAW_status && !br_busy;
 
@@ -379,6 +388,11 @@ functional_unit_status # (
     .iss_op1(iss_op1),
     .iss_op2(iss_op2),
 
+    // Split store: store data status, load/store dispatch order (D6)
+    .store_data_pending(store_data_pending),
+    .store_fwd_data(store_fwd_data),
+    .store_older_than_load(store_older_than_load),
+
     .wb_en(wb_en),
     .wb_tag(wb_tag),
     .wb_data(wb_data),
@@ -448,14 +462,14 @@ register_file #(
 // The issuing instruction (iss_valid + iss_*) goes to the FU named by
 // iss_fu_id. Each FU computes, registers its result and holds it
 // (fu_result_valid) until writeback takes it (fu_wb_ready). FUs:
-//   alu x2 (ids 5, 6, 1 cycle), array_mult = MCM (id 2, MUL only, 34 cycles),
-//   load (id 3), store (id 4) and branch_comp (id 1): two EX cycles each,
-//   starting in the cycle they receive the instruction - an address/target
-//   adder, then the dmemory access (the store writes memory in Execute, D6) or
-//   the branch compare.
+//   alu x2 (ids 5, 6) and branch_comp (id 1, target adder + compare): one EX
+//   cycle; array_mult = MCM (id 2, MUL only, 34 cycles); load (id 3) and
+//   store (id 4): an address cycle, then the dmemory access (the store writes
+//   memory in Execute once it has its data; the load waits for an older
+//   overlapping store's write, D6).
 
-// Control signals: Execute controls for the issuing instruction, Writeback
-// controls for the instruction writing back
+// Control signals: Execute and branch controls for the issuing instruction,
+// Writeback controls for the instruction writing back
 control_signals #(
   .DATAW(DATAW),
   .ADDRW(ADDRW)
@@ -464,8 +478,6 @@ control_signals #(
   .iss_opcode(iss_opcode),      // input
   .iss_funct3(iss_funct3),      // input
   .iss_funct7(iss_funct7),      // input
-  .cmp_opcode(br_cmp_opcode),   // input
-  .cmp_funct3(br_cmp_funct3),   // input
   .br_eq(br_eq),                // input
   .br_lt(br_lt),                // input
   .wb_opcode(wb_opcode),        // input
@@ -492,9 +504,10 @@ generate
   end
 endgenerate
 
-// Branch FU: target adder, then compare (taken). Its registered outcome
-// (taken, target in its fu_result slot) resolves the branch drain and
-// redirects fetch (br_resolve/br_redirect, D9); JAL/JALR write pc+4 through
+// Branch FU: target adder and compare in its EX cycle. The compare
+// (br_eq/br_lt -> control_signals pc_sel) and ex_target resolve the branch
+// drain and redirect fetch in that cycle (br_resolve/br_redirect, D9); the
+// target is held as its result until writeback. JAL/JALR write pc+4 through
 // writeback.v (WB_PC4).
 branch_comp #(.IDATAW(DATAW)) branch_unit (
   .clock(clock),
@@ -505,16 +518,12 @@ branch_comp #(.IDATAW(DATAW)) branch_unit (
   .target_in1(alu_in1),
   .target_in2(alu_in2),
   .opcode(iss_opcode),
-  .funct3(iss_funct3),
   .fu_ready(fu_ready[BRANCH-1]),
-  .cmp_opcode(br_cmp_opcode),
-  .cmp_funct3(br_cmp_funct3),
   .br_un(br_un),
   .br_eq(br_eq),
   .br_lt(br_lt),
-  .br_taken(br_taken),
+  .ex_target(br_target),
   .result_valid(fu_result_valid[BRANCH-1]),
-  .taken(branch_outcome_taken),
   .target(fu_result[(BRANCH-1)*DATAW +: DATAW]),
   .wb_ready(fu_wb_ready[BRANCH-1])
 );
@@ -566,6 +575,9 @@ load #(.DATAW(DATAW)) load_unit (
   .pc(iss_pc),
   .funct3(iss_funct3),
   .fu_ready(fu_ready[LOAD-1]),
+  .older_store_pending(store_pending_write && store_older_than_load),
+  .older_store_address(store_pending_address),
+  .older_store_size(store_pending_size),
   .dmem_r_en(dmem_r_en),
   .dmem_r_pc(dmem_r_pc),
   .dmem_r_access_size(dmem_r_access_size),
@@ -583,6 +595,8 @@ store #(.DATAW(DATAW)) store_unit (
   .idata1(alu_in1),
   .idata2(alu_in2),
   .store_data(iss_op2),
+  .store_data_pending(store_data_pending),
+  .store_fwd_data(store_fwd_data),
   .pc(iss_pc),
   .funct3(iss_funct3),
   .fu_ready(fu_ready[STORE-1]),
@@ -591,13 +605,17 @@ store #(.DATAW(DATAW)) store_unit (
   .dmem_w_access_size(dmem_w_access_size),
   .dmem_w_address(dmem_w_address),
   .dmem_w_data(dmem_w_data),
+  .pending_write(store_pending_write),
+  .pending_address(store_pending_address),
+  .pending_size(store_pending_size),
   .result_valid(fu_result_valid[STORE-1]),
   .result(fu_result[(STORE-1)*DATAW +: DATAW]),
   .wb_ready(fu_wb_ready[STORE-1])
 );
 
 // Data memory: read port = load FU, write port = store FU (both in their
-// memory cycle). Its store->load forward is never used (D6).
+// memory cycle). Its store->load forward is never used: a load never reads in
+// the cycle an older store writes overlapping bytes (D6).
 dmemory dmem (
   .clock(clock),
   .r_en(dmem_r_en),

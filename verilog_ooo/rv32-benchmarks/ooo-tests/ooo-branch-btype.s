@@ -8,7 +8,8 @@
 #
 # Expected OoO behaviour (plan.md D5, D9 - no prediction, drain, resolve in FU):
 #   - dispatch stops ([S] br_drain) from the cycle after each branch dispatches
-#     until its [B] line (branch resolved in the branch FU);
+#     until its [B] line: the branch resolves in its one branch FU EX cycle,
+#     so [B] is in the same cycle as its [I];
 #   - taken ([B] ... 1 target): fetch restarts at the target; the target is the
 #     next instruction to dispatch, 2 cycles after [B]; the poison instruction
 #     never dispatches;

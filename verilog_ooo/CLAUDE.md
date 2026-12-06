@@ -7,13 +7,15 @@ the rest of `plan.md`. The repo-root `AGENTS.md` holds the rules for changing it
 
 ## 1. Status
 
-The core is **complete and passes every benchmark against spike**:
+The core is **complete and passes every benchmark against spike**, including
+the Phase 10 performance work (one-cycle branch FU, split store with
+address-based load/store overlap check):
 
 | Check | Result |
 |---|---|
 | `make lint` (Verilator lint + Icarus elaboration of `pd`) | no errors |
 | `make unit_tests` (`design/simple_testbenches/`) | 12/12 PASS |
-| `ooo-tests` (17 directed OoO tests) | 17/17 PASS |
+| `ooo-tests` (18 directed OoO tests) | 18/18 PASS |
 | `individual-instructions` (41, incl. all branches/jumps, loads/stores, `mul`, `div`, `divu`) | 41/41 PASS |
 | `simple-programs` (10) | 10/10 PASS |
 | `superscalar-tests` (8) | 8/8 PASS |
@@ -73,18 +75,18 @@ no include file).
 | FU id | Name | File | Executes | EX timing (cycle 1 = the cycle it receives the instruction) |
 |---:|---|---|---|---|
 | 0 | NONE | — | FENCE / unknown (no-op); "no pending producer" as a tag | — |
-| 1 | BRANCH | `branch_comp.v` | B-type, JAL, JALR | EX 1: target adder (`pc + imm`, JALR `(rs1 + imm) & ~1`); EX 2: compare; outcome valid the cycle after |
+| 1 | BRANCH | `branch_comp.v` | B-type, JAL, JALR | one EX cycle: compare + target adder (`pc + imm`, JALR `(rs1 + imm) & ~1`); the redirect is decided in that cycle; target held from the cycle after |
 | 2 | MCM | `array_mult.v` | MUL only | serial shift-and-add; result valid 34 cycles after EX 1 |
-| 3 | LOAD | `load.v` | LB/LH/LW/LBU/LHU | EX 1: address adder; EX 2: `dmemory` read + extension; result valid the cycle after |
-| 4 | STORE | `store.v` | SB/SH/SW | EX 1: address adder; EX 2: `dmemory` write (lands at the end of EX 2); done the cycle after |
+| 3 | LOAD | `load.v` | LB/LH/LW/LBU/LHU | EX 1: address adder; EX 2: `dmemory` read + extension (held while an older pending store overlaps its bytes, §8); result valid the cycle after |
+| 4 | STORE | `store.v` | SB/SH/SW | EX 1: address adder (address held); EX 2: `dmemory` write, in the first cycle the store also has its data (the cycle after EX 1 if the data was ready at issue); done the cycle after |
 | 5, 6 | ALU, ALU_2 | `alu.v` (two instances) | ALU/ALU-imm ops, LUI, AUIPC, DIV/DIVU, ECALL | one EX cycle; result valid the cycle after |
 
 Dispatch takes `ALU` before `ALU_2`. Every FU uses the same ready/valid
 interface: `ex_valid` (+ operands) in, `fu_ready` out; `result_valid` +
 `result` out, `wb_ready` in. An FU holds its result until writeback takes it
 (D3), and it accepts no new instruction until then (`fu_ready` low), so an FU
-row is reserved from dispatch to writeback. The branch FU's result slot
-carries the target PC and a separate `taken` output; the store FU's result is
+row is reserved from dispatch to writeback. The branch FU's result is the
+target PC (its outcome is used in its EX cycle, §7); the store FU's result is
 0.
 
 ## 5. Pipeline
@@ -109,7 +111,7 @@ target is read from `imemory` in the resolve cycle.
 2. `instr_status` has a free row (`buf_full` otherwise),
 3. a FU row of its class is free (`fu_busy` otherwise),
 4. its `rd` has no pending producer in `reg_status_table` (`waw` otherwise),
-5. no branch is in flight (`br_drain` otherwise, D5).
+5. no branch or jump is in flight (`br_drain` otherwise, D5).
 
 Otherwise `ds_stall` holds fetch and decode. NONE-class instructions are
 consumed without a row (unless a branch is in flight).
@@ -124,8 +126,8 @@ edge, before the instruction's issue select reads it.
 ### Issue (out of order, one per cycle)
 
 - **Select (cycle N):** among the FU rows that are reserved, not yet issued,
-  whose FU is ready, with both source tags 0 and allowed by memory order (D6),
-  `min_pc_select` picks the **smallest PC** (D2). Its `rs1`/`rs2` drive the
+  whose FU is ready, with both source tags 0 (for the store only rs1, §8) and
+  allowed by memory order (D6), `min_pc_select` picks the **smallest PC** (D2). Its `rs1`/`rs2` drive the
   register-file read addresses; the RF registers the data at the edge, and
   the row is marked issued (`instr_status` stage IS).
 - **Issue (cycle N+1):** `iss_valid` + `iss_*` (FU id, `ist_idx`, PC, `rd`,
@@ -195,25 +197,35 @@ x0 is never written (control, not the table).
 
 ## 7. Branches (D5, D9)
 
-**No prediction and no speculation.** When a branch or jump dispatches,
-dispatch stops (`br_busy`) until it **resolves in the branch FU**: the first
-cycle its registered outcome is valid (`br_resolve`, trace `[B]`). Nothing
-after an unresolved branch is dispatched, so there is never a wrong path and
-no squash or recovery logic.
+**No prediction and no speculation.** Nothing after an unresolved branch is
+dispatched, so there is never a wrong path and no squash or recovery logic.
 
-- **Taken** (all JAL/JALR, and B-type when the condition holds): in the
-  resolve cycle `imemory` reads the target (`f_resolved_pc = br_target`),
-  `f_pc` becomes target + 4 and the held fall-through instruction is dropped.
-  The target dispatches **2 cycles after** the resolve cycle.
+**Every branch and jump (B-type, JAL, JALR)** stops dispatch (`br_busy`, `[S] br_drain`)
+from the cycle after they dispatch until they **resolve in the branch FU's one
+EX cycle** (`br_resolve`, the cycle of their `[I]`, trace `[B]`). In that cycle
+`branch_comp.v` compares `idata1`/`idata2` and adds the target
+(`ex_target`); `control_signals.v` turns `br_eq`/`br_lt` into `pc_sel` for the
+issuing instruction (as the scalar file does for the DX instruction), and
+`pd.v` redirects when `br_redirect = br_resolve && pc_sel`.
+
+- **Taken:** in the resolve cycle `imemory` reads the target
+  (`f_resolved_pc = br_target`), `f_pc` becomes target + 4 and the held
+  fall-through instruction is dropped. The target dispatches **2 cycles after**
+  the resolve cycle.
 - **Not taken:** the held fall-through instruction dispatches the next cycle.
+
+With ready operands, a taken branch dispatched at cycle N issues and resolves
+at N+2 and its target dispatches at N+4 (`ooo-branch-btype`: D@12, [B]@14,
+target D@16).
+
+JAL takes the same path (always taken, target `pc + imm` from the branch FU's
+adder): `ooo-jal-jalr` JAL D@3, [B]@5, target D@7.
 
 A branch's **writeback** is separate and later: it writes JAL/JALR's `rd` =
 PC + 4 (`WB_PC4`) and frees the rows. Until then, target-path readers of that
-`rd` wait on the BRANCH tag, and a following branch waits for the branch FU
-row (`fu_busy`). The redirect uses the FU's registered outcome, not the
-compare, which keeps the compare → fetch path short; `control_signals.pc_sel`
-is therefore unconnected. From dispatch of a branch to dispatch of a taken
-target takes about 6 cycles when its operands are ready.
+`rd` wait on the BRANCH tag, and a following branch or jump waits for the branch FU row
+(`fu_busy`). The compare → `pc_sel` → fetch-address path is combinational in
+the resolve cycle, as in the scalar core's Execute-stage redirect.
 
 ## 8. Memory and memory ordering (D6)
 
@@ -222,20 +234,35 @@ target takes about 6 cycles when its operands are ready.
 sign/zero-extend in `load.v`. Address `0x01000000` is the base of both
 memories; the data image is loaded from `MEM_PATH`.
 
-Because stores write memory in Execute, ordering is enforced **at issue**:
+Stores write memory in Execute. **Split store:** the store row may issue as
+soon as its address source (rs1) is ready; its data (rs2) may still wait on a
+producer. The store FU holds the address (`pending_write`,
+`pending_address`, `pending_size`) and writes in the first cycle it has the
+data — from the RF at issue, or from the writeback broadcast that
+`func_unit_status` captures for the row (`store_data_pending` drops,
+`store_fwd_data`).
 
-- a load may not issue while an **older** store is reserved and not issued
-  (memory RAW);
-- a store may not issue while an **older** load is reserved and not issued
-  (memory WAR).
+Ordering:
+
+- **at issue:** a load may not issue while an **older** store has not issued
+  (its address is unknown); a store may not issue while an **older** load has
+  not issued (memory WAR);
+- **in the load's memory cycle (memory RAW):** a load waits while an older
+  store holds its address and has not written yet **and their byte ranges
+  overlap** (`load.v`: `older_store_pending && overlaps_store`); a load to
+  other bytes reads at once, before the older store's write
+  (`ooo-mem-disambig`).
 
 "Older" is **dispatch order**, kept in `store_older_than_load` (a dispatching
 load sets it if the store row is reserved, a dispatching store clears it if the
 load row is reserved), not PC order — across loop iterations a younger access
-can have a smaller PC. Both memory FUs take the same two EX cycles, so the
-older one reaches memory first. Store→store order is automatic (one store FU,
-reserved to writeback). A load and a store never access memory in the same
-cycle, so `dmemory`'s `w_pc < r_pc` store→load forward is never used.
+can have a smaller PC. A younger store never writes before an older load
+reads: it issues only after the load, and a load in its memory cycle only
+waits for the store already in the single store FU, which the younger store
+has to wait behind. Store→store order
+is automatic (one store FU, reserved to writeback). A load never reads bytes
+that a store writes in the same cycle, so `dmemory`'s `w_pc < r_pc`
+store→load forward is never used.
 
 ## 9. Priority by PC (D2)
 
@@ -260,8 +287,8 @@ bit). `min_pc_select.v` is a balanced tree of full-width 32-bit comparators
 | `design/code/control_signals.v` | Execute (`alu_sel`, `a_sel`, `b_sel`), branch (`br_un`, `br_taken`, `pc_sel`) and writeback (`reg_wen`, `wb_sel`) controls, scalar encodings |
 | `design/code/alu.v` | ALU FU (ids 5, 6) |
 | `design/code/array_mult.v` | MCM FU (id 2), MUL |
-| `design/code/branch_comp.v` | Branch FU (id 1): target adder + comparator |
-| `design/code/load.v`, `store.v` | Load FU (id 3), store FU (id 4) |
+| `design/code/branch_comp.v` | Branch FU (id 1): comparator + target adder, one EX cycle |
+| `design/code/load.v`, `store.v` | Load FU (id 3, overlap wait on an older pending store), store FU (id 4, split store) |
 | `design/code/dmemory.v`, `imemory.v` | Data memory, instruction memory |
 | `design/code/register_file.v` | 32 × 32 register file, registered reads (x2 = `BASE_ADDR + MEM_DEPTH`) |
 | `design/code/writeback.v` | Writeback select (smallest PC, not WAR-blocked) + scalar data mux |
@@ -282,14 +309,16 @@ the same events. Bridge/Unity integration of this core has not been done yet.
 
 ## 12. Known limitations
 
-- **Low IPC (0.10–0.47 per benchmark, 0.32 average over all 76).** An FU row stays
-  reserved from dispatch to writeback (an ALU op holds its row about 4
-  cycles) and there are only two ALU rows; freeing an FU at completion with a
-  completion buffer is the main lever (plan.md Phase 10.1).
-- **Branches drain dispatch** (no prediction): each branch costs its full
-  resolve latency.
-- **Load/store ordering is blanket**, not address based: a load waits for any
-  older unissued store and vice versa.
+- **Low IPC (0.10–0.47 per benchmark, 0.36 average over all 77).** An FU
+  row stays reserved from dispatch to writeback (an ALU op holds its row about
+  4 cycles) and there are only two ALU rows; freeing an FU at completion with
+  a completion buffer would be the main lever (plan.md 10.1, not planned).
+- **Branches and jumps drain dispatch** (no prediction): each one costs its
+  resolve latency (2 cycles from dispatch with ready operands, more while an
+  operand waits), JAL included.
+- **A load still waits at issue for any older unissued store** (its address
+  is unknown), and a store for any older unissued load (memory WAR is order
+  based); only the RAW wait in the memory cycle is address based.
 - **Issue/writeback priority is by PC, not age** (D2): can pick a younger
   instruction first across loop iterations (performance only).
 - **No halt:** `ECALL` is a bubble, so the core keeps fetching after the

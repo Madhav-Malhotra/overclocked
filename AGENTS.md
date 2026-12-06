@@ -23,14 +23,12 @@ an FPGA (PYNQ-Z2) behind a web API.
 
 ## Current focus: the out-of-order CPU (`verilog_ooo/`)
 
-**Status: complete** (plan.md Phases 0–9). Lint clean, 12/12 unit testbenches,
-and all 76 benchmarks (`ooo-tests`, `individual-instructions`,
+**Status: complete** (plan.md Phases 0–10). Lint clean, 12/12 unit testbenches,
+and all 77 benchmarks (`ooo-tests`, `individual-instructions`,
 `simple-programs`, `superscalar-tests`) pass against spike with an exact
 per-instruction compare. The design is specified in `verilog_ooo/CLAUDE.md`.
 **Next steps:** bridge/Unity integration of the OoO core (`verilator/`,
-`bridge/`, `unity/`; coordinate with the team first), optional performance work
-(plan.md Phase 10: free an FU at completion, address-based load/store
-ordering, branch improvements), and IPC reporting for `verilog/` and
+`bridge/`, `unity/`; coordinate with the team first), and IPC reporting for `verilog/` and
 `verilog_ss/` to compare the three cores (plan.md Phase 11, also coordinated
 with the team because it edits the finished CPUs).
 
@@ -50,8 +48,12 @@ with the team because it edits the finished CPUs).
   core. `DIV`/`DIVU` execute in the ALU.
 - **Functional units:** branch, MCM, load, store, ALU, ALU_2 (FU ids 1–6; 0 = NONE).
 - **Branches:** no prediction and no speculation — dispatch drains while a
-  branch/jump is in flight and resumes when it resolves in the branch FU; a
-  taken branch redirects fetch (plan.md D5, D9). There is no squash logic.
+  branch/jump (B-type, JAL, JALR) is in flight and resumes when it resolves
+  in the branch FU's one EX cycle; a taken branch redirects fetch (plan.md D5,
+  D9). There is no squash logic.
+- **Memory:** stores write memory in EX; a store issues once its address is
+  ready and waits in its FU for its data; a load waits only for an older
+  pending store whose bytes overlap (plan.md D6).
 - **Plan and design decisions:** `verilog_ooo/plan.md` §1 (decisions D1–D9) and
   its phases. Change a decision there first, then the RTL. New work is planned
   as a phase with a "done when" check.
@@ -143,7 +145,7 @@ reuse a module or script, **copy** it into `verilog_ooo/` and adapt the copy.
   use execute-stage names: `ex_valid` for the instruction handed over at the
   end of its issue cycle, operands such as `idata1`/`idata2`/`pc`/`funct3`,
   and per-EX-cycle register prefixes `addr_` (address cycle), `mem_` (memory
-  cycle), `cmp_` (branch compare cycle). Operands used directly keep their
+  cycle). Operands used directly keep their
   plain names (`idata1`, not `exec_idata1`). The issue stage is the select
   cycle (row chosen, register file read); the cycle an FU receives the
   instruction (`ex_valid`) is its first EX cycle.

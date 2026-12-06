@@ -5,8 +5,10 @@
 //              has one instruction per stage that needs control here:
 //                Execute   - the instruction being issued this cycle (one
 //                            issue per cycle): ALU op and ALU input selects.
-//                Branch    - the instruction in the branch FU's compare cycle
-//                            (branch_comp.v): unsigned compare, taken, PC select.
+//                Branch    - the same issuing instruction when it is a
+//                            branch/jump (the branch FU compares in its issue/EX
+//                            cycle, branch_comp.v): unsigned compare, taken,
+//                            PC select.
 //                Writeback - the instruction writing back this cycle (one per
 //                            cycle): register write enable and writeback
 //                            source select.
@@ -16,7 +18,7 @@
 //              - No pipeline registers (XM/MW) and so no clock input: each
 //                stage's instruction is given directly (issue fields from
 //                instr_status's issue read port, writeback opcode from its
-//                writeback read port, compare-cycle fields from branch_comp.v).
+//                writeback read port).
 //                The writeback controls decode wb_opcode instead of the
 //                scalar is_*_mw_r registers.
 //              - No forwarding selects: no MX_BYPASS/WX_BYPASS values of
@@ -32,21 +34,19 @@
 //              - No mem_rw: the store FU (store.v) writes memory for every
 //                instruction it receives.
 //              - Branch controls (br_un, br_taken, pc_sel) are decoded for the
-//                branch FU's compare cycle (cmp_opcode/cmp_funct3), not the
-//                issue cycle. The fetch redirect uses the branch FU's
-//                registered outcome (plan.md D9), so pc_sel is kept for
-//                parity with the scalar file but is not connected in pd.v.
+//                issuing instruction, like the scalar file decodes them for
+//                the DX instruction; pd.v uses pc_sel only when that
+//                instruction is the in-flight branch/jump in the branch FU
+//                (its redirect, plan.md D9).
 // Inputs:      iss_opcode, iss_funct3, iss_funct7 - fields of the issuing instruction
-//              cmp_opcode, cmp_funct3 - fields of the instruction in the branch
-//                            FU's compare cycle
-//              br_eq, br_lt - branch comparator results (branch_comp.v)
+//              br_eq, br_lt - branch comparator results for the issuing
+//                            instruction (branch_comp.v)
 //              wb_opcode   - opcode of the instruction writing back
 //              wb_rd       - its destination register
 //              reset
 // Outputs:     br_un       - unsigned compare for BLTU/BGEU
 //              br_taken    - branch/jump taken
-//              pc_sel      - compare cycle: fetch would take the branch target
-//                            (unconnected: the redirect uses the registered outcome, D9)
+//              pc_sel      - fetch takes the branch target (redirect, D9)
 //              a_sel       - ALU input 1 select: REG (rs1) or PC
 //              b_sel       - ALU input 2 select: REG (rs2) or IMM
 //              alu_sel     - 4-bit ALU operation (encoding as in alu.v)
@@ -63,10 +63,7 @@ module control_signals #(
     input [6:0] iss_opcode,
     input [2:0] iss_funct3,
     input [6:0] iss_funct7,
-    // instruction in the branch FU's compare cycle (Branch)
-    input [6:0] cmp_opcode,
-    input [2:0] cmp_funct3,
-    // branch comparator results arrive in the branch FU's compare cycle
+    // branch comparator results for the issuing instruction (branch FU EX cycle)
     input br_eq,
     input br_lt,
     // instruction writing back this cycle (Writeback)
@@ -163,28 +160,24 @@ assign alu_sel =    (is_lui_x) ? NOP :
                     : NOP;  // invalid opcode
 
 // ===============================
-// BRANCH CONTROL SIGNALS (branch FU compare cycle)
+// BRANCH CONTROL SIGNALS (issuing instruction, branch FU EX cycle)
 // ===============================
 
-wire is_branch_c = (cmp_opcode == 7'b1100011);
-wire is_jal_c    = (cmp_opcode == 7'b1101111);
-wire is_jalr_c   = (cmp_opcode == 7'b1100111);
-
 // JAL/JALR always jump; conditional branches jump when their condition holds
-wire branch_taken = (is_branch_c && (
-    (cmp_funct3 == 'h0 && br_eq) ||               // BEQ
-    (cmp_funct3 == 'h1 && !br_eq) ||              // BNE
-    (cmp_funct3 == 'h4 && br_lt) ||               // BLT
-    (cmp_funct3 == 'h5 && !br_lt) ||              // BGE
-    (cmp_funct3 == 'h6 && br_lt) ||               // BLTU
-    (cmp_funct3 == 'h7 && !br_lt))                // BGEU
-) || is_jal_c || is_jalr_c;
+wire branch_taken = (is_branch_x && (
+    (iss_funct3 == 'h0 && br_eq) ||               // BEQ
+    (iss_funct3 == 'h1 && !br_eq) ||              // BNE
+    (iss_funct3 == 'h4 && br_lt) ||               // BLT
+    (iss_funct3 == 'h5 && !br_lt) ||              // BGE
+    (iss_funct3 == 'h6 && br_lt) ||               // BLTU
+    (iss_funct3 == 'h7 && !br_lt))                // BGEU
+) || is_jal_x || is_jalr_x;
 
 // unsigned comparison for BLTU/BGEU
-assign br_un = is_branch_c && (cmp_funct3 == 'h6 || cmp_funct3 == 'h7);
+assign br_un = is_branch_x && (iss_funct3 == 'h6 || iss_funct3 == 'h7);
 
 assign br_taken = branch_taken;
-assign pc_sel = branch_taken || is_jal_c || is_jalr_c;
+assign pc_sel = branch_taken || is_jal_x || is_jalr_x;
 
 // ===================================
 // WRITEBACK STAGE CONTROL SIGNALS

@@ -12,8 +12,10 @@
 #     reserved and not issued; the load's [I] comes after that store's [I]
 #     and its [X] after the store's [M], so it reads the value just stored
 #     (x7 = 1, 2, 3 in iterations 2..4);
-#   - the next iteration's `addi x6` (a younger writer of x6) is WAR-held at
-#     writeback until the older store has read x6 (store data);
+#   - the store dispatches with x6's producer tag (ALU / ALU_2) and takes its
+#     data from that broadcast, so it never reads x6 from the RF: the next
+#     iteration's `addi x6` (a younger writer of x6) writes back right after
+#     it executes, with no WAR hold (D4);
 #   - final memory word = 4, final registers and stores match spike.
 # =============================================================================
 .section .text.init

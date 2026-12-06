@@ -1,6 +1,6 @@
 # RISC-V Benchmarks for ECE 320
 
-> **Out-of-order core note:** this README is shared with `verilog/` and `verilog_ss/`. For the OoO core, `make` targets are in `verilog_ooo/verif/scripts` (see `verilog_ooo/verif/README.md`). All four suites (`ooo-tests`, `individual-instructions`, `simple-programs`, `superscalar-tests`; 76 benchmarks) pass on the OoO core. Because it writes registers back out of order, it is checked with `cmp_ooo_spike.py` (per-register sequences, stores, and an exact per-instruction match) instead of the commit-by-commit compare described under "Interpreting Results"; see the OoO notes there.
+> **Out-of-order core note:** this README is shared with `verilog/` and `verilog_ss/`. For the OoO core, `make` targets are in `verilog_ooo/verif/scripts` (see `verilog_ooo/verif/README.md`). All four suites (`ooo-tests`, `individual-instructions`, `simple-programs`, `superscalar-tests`; 77 benchmarks) pass on the OoO core. Because it writes registers back out of order, it is checked with `cmp_ooo_spike.py` (per-register sequences, stores, and an exact per-instruction match) instead of the commit-by-commit compare described under "Interpreting Results"; see the OoO notes there.
 
 This directory contains benchmarks for testing and verifying RV32I processor implementations. Benchmarks can be run both on your custom processor and on Spike (the official RISC-V ISS - Instruction Set Simulator) to verify correctness.
 

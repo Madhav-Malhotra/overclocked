@@ -9,8 +9,13 @@
 # Expected OoO behaviour (plan.md D5, D9):
 #   - JAL/JALR always resolve taken ([B] ... 1 target): the target dispatches
 #     2 cycles after [B]; the poison instruction never dispatches;
-#   - the link value (pc+4) is written at the jump's WRITEBACK; usually that is
-#     the resolve cycle itself, so target-path readers find it in the RF;
+#   - JAL and JALR drain dispatch ([S] br_drain) like the conditional
+#     branches and resolve in their branch FU EX cycle (their [B] is in the
+#     cycle of their [I]);
+#   - the link value (pc+4) is written at the jump's WRITEBACK, usually the
+#     cycle after [B], so target-path readers find it in the RF;
+#   - a jump whose target is another jump: the second one waits for the branch
+#     FU row ([S] fu_busy) until the first one's [W];
 #   - last section: the jump's writeback is held by WAR (an older reader of the
 #     old x18 waits on a MUL), so it comes long after [B]: the target-path
 #     reader of x18 dispatches with rs tag 1 (BRANCH) and issues after the

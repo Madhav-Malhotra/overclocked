@@ -15,10 +15,13 @@
 // value (not the RF value); a row dispatched in the same cycle its source is
 // written to the RF reads the new value; writeback frees the slot;
 // re-dispatching a row clears its stale forwarded-value flags; memory order
-// (plan.md D6): an older store that has not issued holds back a younger load,
-// an older load holds back a younger store, a younger store does not hold
-// back an older load, and "older" is dispatch order even when the older
-// access has the larger PC (loop iterations); WAR (plan.md D4): a writer of rd is blocked while an
+// (plan.md D6): an older store whose address is not ready (not issued) holds
+// back a younger load, an older load holds back a younger store, a younger
+// store does not hold back an older load, and "older" is dispatch order even
+// when the older access has the larger PC (loop iterations); split store: a
+// store whose data is pending issues once its address is ready, the younger
+// load follows, and store_data_pending / store_fwd_data report the data
+// arriving from the broadcast; WAR (plan.md D4): a writer of rd is blocked while an
 // older reader of rd has not issued and reads it from the RF, and released
 // once the reader issues; no block from a RAW reader (holds the writer's tag),
 // a source captured from a broadcast, or a writer that writes no register;
@@ -85,6 +88,9 @@ module func_unit_status_tb;
   wire [4:0]           wb_rd;       // writeback read port: rd of row wb_tag-1
   wire [2:0]           wb_ist_idx;  // writeback read port: ist_idx of row wb_tag-1
   reg [31:0] wb_data = 0;
+  wire        store_data_pending;     // STORE row: rs2 still waits on its producer
+  wire [31:0] store_fwd_data;         // STORE row: rs2 captured from the broadcast
+  wire        store_older_than_load;  // load/store dispatch order (D6)
 
   functional_unit_status #(.NUM_ALU(2), .NUM_MULTICYCLE_MULT(1), .NUM_LOAD_STORE(1),
                            .FUW(FUW), .IST_W(3)) dut (
@@ -101,6 +107,8 @@ module func_unit_status_tb;
     .iss_valid(iss_valid), .iss_fu_id(iss_fu_id), .iss_ist_idx(iss_ist_idx),
     .iss_pc(iss_pc), .iss_rd(iss_rd), .iss_writes_rd(iss_writes_rd),
     .iss_op1(iss_op1), .iss_op2(iss_op2),
+    .store_data_pending(store_data_pending), .store_fwd_data(store_fwd_data),
+    .store_older_than_load(store_older_than_load),
     .wb_en(wb_en), .wb_tag(wb_tag), .wb_data(wb_data),
     .war_block(war_block), .fu_pc(fu_pc), .wb_rd(wb_rd), .wb_ist_idx(wb_ist_idx)
   );
@@ -285,20 +293,20 @@ module func_unit_status_tb;
     tick;
     `CHECK(iss_valid, 1'b0, "F: one issue per ready row")
 
-    // --- G1: older store (waiting on MCM) holds back a younger ready load
+    // --- G1: older store (address waiting on MCM) holds back a younger ready load
     wb(LOAD, 32'h6); wb(ALU, 32'h7);
     fu_ready = {NUM_FU{1'b0}};
-    dispatch(STORE, 32'h0100_0600, 3'd3, 5'd1, 5'd2, 5'd0, NONE, MCM, got);
+    dispatch(STORE, 32'h0100_0600, 3'd3, 5'd1, 5'd2, 5'd0, MCM, NONE, got);
     dispatch(LOAD,  32'h0100_0604, 3'd4, 5'd3, 5'd0, 5'd17, NONE, NONE, got);
     fu_ready = {NUM_FU{1'b1}};
     for (k = 0; k < 4; k = k + 1) begin
       `CHECK(iss_sel_valid, 1'b0, "G1: younger load waits for the older store")
       tick;
     end
-    wb(MCM, 32'h0000_0ABC);                // store's data operand arrives
+    wb(MCM, 32'h0000_0ABC);                // store's address operand arrives
     `CHECK(iss_sel_ist_idx, 3'd3, "G1: store selected first")
     tick;
-    check_issue(STORE, 3'd3, 32'h0100_0600, 5'd0, 32'h1001, 32'h0000_0ABC, "G1: store issues");
+    check_issue(STORE, 3'd3, 32'h0100_0600, 5'd0, 32'h0000_0ABC, 32'h1002, "G1: store issues");
     `CHECK(iss_sel_valid, 1'b1, "G1: load selected the cycle after the store")
     `CHECK(iss_sel_ist_idx, 3'd4, "G1: then the load")
     tick;
@@ -322,12 +330,12 @@ module func_unit_status_tb;
     tick;
     check_issue(STORE, 3'd1, 32'h0100_0704, 5'd0, 32'h1005, 32'h1006, "G2: store issues after the load");
 
-    // --- G3: a younger store (waiting on MCM) does not hold back an older load
+    // --- G3: a younger store (address waiting on MCM) does not hold back an older load
     wb(LOAD, 32'hA); wb(STORE, 32'hB);
     dispatch(LOAD,  32'h0100_0800, 3'd2, 5'd7, 5'd0, 5'd19, NONE, NONE, got);
     `CHECK(iss_sel_valid, 1'b1, "G3: load can issue")
     `CHECK(iss_sel_ist_idx, 3'd2, "G3: load selected")
-    set_ds(STORE, 32'h0100_0804, 3'd5, 5'd1, 5'd2, 5'd0, NONE, MCM, got);  // dispatch while the load issues
+    set_ds(STORE, 32'h0100_0804, 3'd5, 5'd1, 5'd2, 5'd0, MCM, NONE, got);  // dispatch while the load issues
     tick; ds_en = 0;
     check_issue(LOAD, 3'd2, 32'h0100_0800, 5'd19, 32'h1007, 32'h1000, "G3: older load issues");
     `CHECK(iss_sel_valid, 1'b0, "G3: younger store still waits on its tag")
@@ -336,7 +344,7 @@ module func_unit_status_tb;
     //     iteration); the younger load (smaller PC, next iteration) still waits:
     //     memory order is dispatch order, not PC order (D6)
     clear_table;
-    dispatch(STORE, 32'h0100_0A10, 3'd0, 5'd1, 5'd2, 5'd0, NONE, MCM, got);
+    dispatch(STORE, 32'h0100_0A10, 3'd0, 5'd1, 5'd2, 5'd0, MCM, NONE, got);
     dispatch(LOAD,  32'h0100_0A00, 3'd1, 5'd3, 5'd0, 5'd20, NONE, NONE, got);
     `CHECK(dut.store_older_than_load, 1'b1, "G4: store dispatched first is the older one")
     fu_ready = {NUM_FU{1'b1}};
@@ -344,10 +352,10 @@ module func_unit_status_tb;
       `CHECK(iss_sel_valid, 1'b0, "G4: younger smaller-PC load waits for the older store")
       tick;
     end
-    wb(MCM, 32'h0000_0DEF);                // store's data operand arrives
+    wb(MCM, 32'h0000_0DEF);                // store's address operand arrives
     `CHECK(iss_sel_ist_idx, 3'd0, "G4: store selected first")
     tick;
-    check_issue(STORE, 3'd0, 32'h0100_0A10, 5'd0, 32'h1001, 32'h0000_0DEF, "G4: store issues");
+    check_issue(STORE, 3'd0, 32'h0100_0A10, 5'd0, 32'h0000_0DEF, 32'h1002, "G4: store issues");
     `CHECK(iss_sel_ist_idx, 3'd1, "G4: then the load")
     tick;
     check_issue(LOAD, 3'd1, 32'h0100_0A00, 5'd20, 32'h1003, 32'h1000, "G4: load issues after the store");
@@ -370,6 +378,31 @@ module func_unit_status_tb;
     `CHECK(iss_sel_ist_idx, 3'd3, "G5: then the store")
     tick;
     check_issue(STORE, 3'd3, 32'h0100_0B00, 5'd0, 32'h1005, 32'h1006, "G5: store issues after the load");
+
+    // --- G6: split store (D6) - a store whose DATA (rs2) waits on the MCM issues
+    //     as soon as its address (rs1) is ready; the younger load is selected
+    //     right after it; the data arrives later on store_fwd_data
+    clear_table;
+    dispatch(STORE, 32'h0100_0C00, 3'd0, 5'd1, 5'd2, 5'd0, NONE, MCM, got);
+    dispatch(LOAD,  32'h0100_0C04, 3'd1, 5'd3, 5'd0, 5'd22, NONE, NONE, got);
+    `CHECK(store_data_pending, 1'b1, "G6: store data pending (rs2 tag MCM)")
+    `CHECK(store_older_than_load, 1'b1, "G6: store_older_than_load output")
+    fu_ready = {NUM_FU{1'b1}}; #1;
+    `CHECK(iss_sel_valid, 1'b1, "G6: store selected with its data still pending")
+    `CHECK(iss_sel_ist_idx, 3'd0, "G6: the store (older, load waits for it)")
+    tick;
+    `CHECK(iss_valid, 1'b1, "G6: store issues")
+    `CHECK(iss_fu_id, STORE, "G6: store issues")
+    `CHECK(iss_op1, 32'h1001, "G6: address operand from the RF")
+    `CHECK(store_data_pending, 1'b1, "G6: data still pending after issue")
+    `CHECK(iss_sel_ist_idx, 3'd1, "G6: younger load selected the cycle after the store")
+    tick;
+    check_issue(LOAD, 3'd1, 32'h0100_0C04, 5'd22, 32'h1003, 32'h1000, "G6: load issues before the store's data");
+    `CHECK(store_data_pending, 1'b1, "G6: data still pending")
+    wb(MCM, 32'h0000_7777);                // store's data arrives
+    `CHECK(store_data_pending, 1'b0, "G6: data no longer pending after the broadcast")
+    `CHECK(store_fwd_data, 32'h0000_7777, "G6: store_fwd_data = broadcast value")
+    `CHECK(iss_valid, 1'b0, "G6: the issued store is not selected again")
 
     // --- H1: WAR - an older reader of x5 that has not issued blocks the writer of x5
     clear_table;                                       // fu_ready low: nothing issues

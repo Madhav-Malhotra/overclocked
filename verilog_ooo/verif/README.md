@@ -12,12 +12,12 @@ The folder layout matches `verilog/` and `verilog_ss/`.
                                                       └──cmp_sim_trace.py vs golden_sim/──> timing diff
 ```
 
-**Status:** `make lint` no errors, `make unit_tests` 12/12 PASS, and all 76
+**Status:** `make lint` no errors, `make unit_tests` 12/12 PASS, and all 77
 benchmarks PASS with the exact per-instruction compare:
 
 | Suite (`SUITE=`) | Folder | Benchmarks | Result |
 |---|---|---:|---|
-| `ooo` | `rv32-benchmarks/ooo-tests/` | 17 | all PASS |
+| `ooo` | `rv32-benchmarks/ooo-tests/` | 18 | all PASS |
 | `individual` | `rv32-benchmarks/individual-instructions/` | 41 | all PASS |
 | `simple` | `rv32-benchmarks/simple-programs/` | 10 | all PASS |
 | `superscalar` | `rv32-benchmarks/superscalar-tests/` | 8 | all PASS |
@@ -84,9 +84,9 @@ each ending in `@<cycle>` (cycle 0 = first cycle after reset):
 [D] - pc 0 nop                                 NONE-class instr (FENCE/unknown) consumed, no row
 [I] ist_idx pc fu op1 op2                      issued: operands read, handed to its FU (its EX cycle 1)
 [X] ist_idx pc fu result                       FU result valid (branch: target; store: 0)
-[M] pc addr size_bytes data ist_idx            data-memory write (store EX cycle 2, D6)
+[M] pc addr size_bytes data ist_idx            data-memory write (store EX 2: first cycle with address and data, D6)
 [W] pc we rd data ist_idx                      writeback (scalar [W] fields first)
-[B] pc taken target                            branch/jump resolved (D9; taken: fetch redirect)
+[B] pc taken target                            branch/jump resolved in its branch FU EX cycle (D9; taken: fetch redirect)
 [S] reason [reason...]                         dispatch stall started / reasons changed
 [S] resume                                     dispatch stall ended
 ```
@@ -104,8 +104,8 @@ each ending in `@<cycle>` (cycle 0 = first cycle after reset):
 - `[X]` is printed for every FU whose result becomes valid that cycle (several
   can complete together).
 - Stall reasons: `buf_full` (no `instr_status` row), `fu_busy` (no free FU row
-  of the class), `waw` (rd has a pending producer), `br_drain` (a branch is in
-  flight), `other`.
+  of the class), `waw` (rd has a pending producer), `br_drain` (a branch or
+  jump is in flight), `other`.
 
 Every event is defined in `design/signals.h`; an event whose `*_VALID` macro is
 undefined is simply not printed, and `trace_dump.h` only needs editing if the

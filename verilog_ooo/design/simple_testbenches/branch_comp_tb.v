@@ -2,12 +2,13 @@
 // branch_comp_tb - self-checking unit test for branch_comp.v (the branch
 // functional unit, with control_signals.v as connected in pd.v)
 //
-// Gives each branch/jump to the FU (ex_valid = EX cycle 1) with the
+// Gives each branch/jump to the FU (ex_valid = its one EX cycle) with the
 // operands pd.v gives it (idata1/idata2 = rs1/rs2 values, target_in1/
-// target_in2 from the a_sel/b_sel mux) and checks the timing - EX cycle 1 (address): the target adder;
-// EX cycle 2 (compare): cmp_opcode/cmp_funct3 present the instruction to
-// control_signals and rs1 and rs2 are compared - then that taken and
-// target are registered (result_valid) and held (fu_ready low) until wb_ready.
+// target_in2 from the a_sel/b_sel mux) and checks that in that same cycle
+// the compare reaches control_signals (pc_sel / br_taken = the redirect
+// decision, br_un for BLTU/BGEU) and ex_target is the target; then that the
+// target is registered (result_valid) and held (fu_ready low) until wb_ready,
+// unaffected by later operand changes.
 // Covers: BEQ/BNE/BLT/BGE/BLTU/BGEU taken and not taken (signed vs unsigned
 // with a negative operand), negative branch offset, JAL (always taken,
 // pc + imm), JALR (always taken, (rs1 + imm) with bit 0 cleared).
@@ -50,10 +51,8 @@ module branch_comp_tb;
   reg [6:0]  opcode = 0;
   reg [2:0]  funct3 = 0;
   reg        wb_ready = 0;
-  wire       fu_ready, result_valid, taken;
-  wire [31:0] target;
-  wire [6:0] cmp_opcode;
-  wire [2:0] cmp_funct3;
+  wire       fu_ready, result_valid;
+  wire [31:0] target, ex_target;
   wire       br_un, br_eq, br_lt, br_taken, pc_sel;
   wire [1:0] a_sel, b_sel, wb_sel;
   wire [3:0] alu_sel;
@@ -64,7 +63,7 @@ module branch_comp_tb;
 
   control_signals ctrl (
     .reset(reset), .iss_opcode(opcode), .iss_funct3(funct3), .iss_funct7(7'h00),
-    .cmp_opcode(cmp_opcode), .cmp_funct3(cmp_funct3), .br_eq(br_eq), .br_lt(br_lt),
+    .br_eq(br_eq), .br_lt(br_lt),
     .wb_opcode(7'h00), .wb_rd(5'd0),
     .br_taken(br_taken), .pc_sel(pc_sel), .br_un(br_un),
     .a_sel(a_sel), .b_sel(b_sel), .alu_sel(alu_sel), .reg_wen(reg_wen), .wb_sel(wb_sel));
@@ -72,10 +71,9 @@ module branch_comp_tb;
   branch_comp dut (
     .clock(clock), .reset(reset),
     .ex_valid(ex_valid), .idata1(rs1_data), .idata2(rs2_data), .target_in1(target_in1), .target_in2(target_in2),
-    .opcode(opcode), .funct3(funct3), .fu_ready(fu_ready),
-    .cmp_opcode(cmp_opcode), .cmp_funct3(cmp_funct3), .br_un(br_un), .br_eq(br_eq), .br_lt(br_lt),
-    .br_taken(br_taken),
-    .result_valid(result_valid), .taken(taken), .target(target), .wb_ready(wb_ready));
+    .opcode(opcode), .fu_ready(fu_ready),
+    .br_un(br_un), .br_eq(br_eq), .br_lt(br_lt), .ex_target(ex_target),
+    .result_valid(result_valid), .target(target), .wb_ready(wb_ready));
 
   always #5 clock = ~clock;
   task tick; begin @(posedge clock); #1; end endtask
@@ -87,20 +85,19 @@ module branch_comp_tb;
       `CHECK(fu_ready, 1'b1, "branch FU ready before issue")
       opcode = op; funct3 = f3; rs1_data = a; rs2_data = b; imm = offset; pc = at_pc;
       ex_valid = 1; #1;
-      `CHECK(result_valid, 1'b0, "EX cycle 1 (address): no outcome yet")
+      // EX cycle: compare + target adder, outcome used for the redirect now
+      `CHECK(pc_sel, exp_taken, msg)
+      `CHECK(br_taken, exp_taken, msg)
+      `CHECK(br_un, (op == OP_BRANCH) && (f3 == BLTU || f3 == BGEU), "br_un only for BLTU/BGEU")
+      `CHECK(ex_target, exp_target, msg)
+      `CHECK(result_valid, 1'b0, "EX cycle: result not registered yet")
       tick; ex_valid = 0;
-      opcode = 7'h33; rs1_data = 32'hDEAD_BEEF; rs2_data = 32'h0; pc = 32'h0;   // registered values must be used
-      `CHECK(fu_ready, 1'b0, "branch FU not ready in its compare cycle")
-      `CHECK(cmp_opcode, op, "EX cycle 2 (compare): instruction presented to control_signals")
-      `CHECK(cmp_funct3, f3, "EX cycle 2 (compare): funct3 presented to control_signals")
-      `CHECK(result_valid, 1'b0, "EX cycle 2 (compare): no outcome yet")
-      tick;
-      `CHECK(result_valid, 1'b1, "outcome valid after the compare cycle")
-      `CHECK(taken, exp_taken, msg)
+      opcode = 7'h33; rs1_data = 32'hDEAD_BEEF; rs2_data = 32'h0; pc = 32'h0; imm = 32'h4;  // must not change the held target
+      `CHECK(result_valid, 1'b1, "target held after the EX cycle")
       `CHECK(target, exp_target, msg)
-      `CHECK(fu_ready, 1'b0, "branch FU not ready while it holds an outcome")
+      `CHECK(fu_ready, 1'b0, "branch FU not ready while it holds a result")
       tick;
-      `CHECK(taken, exp_taken, "outcome held until writeback")
+      `CHECK(target, exp_target, "target held until writeback")
       wb_ready = 1; tick; wb_ready = 0;
       `CHECK(result_valid, 1'b0, "result_valid cleared by wb_ready")
     end

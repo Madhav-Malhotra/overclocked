@@ -76,6 +76,23 @@ public class FPGAClient : IDisposable, ICPU
         return;
     }
 
+    private string constructInstructionsJSON(string[] hexInstructions)
+    {
+        List<uint> instructions = new List<uint>();
+        foreach (string line in hexInstructions)
+        {
+            string cleanLine = line.Split("//")[0].Trim();
+            if (string.IsNullOrEmpty(cleanLine)) continue;
+            if (cleanLine.StartsWith("0x")) cleanLine = cleanLine.Substring(2); // cut off 0x
+            // Parse hex string to 32-bit uint
+            uint instruction = uint.Parse(cleanLine, System.Globalization.NumberStyles.HexNumber);
+            instructions.Add(instruction);
+        }
+        Dictionary<string, List<uint>> args = new() { ["mem"] = instructions };
+        string json = JsonConvert.SerializeObject(args);
+        return json;
+    }
+
     /*
      * writeIMem - Load a hex-encoded program file into instruction memory.
      *
@@ -88,29 +105,17 @@ public class FPGAClient : IDisposable, ICPU
      */
     public void writeIMem(string path)
     {
-        List<uint> instructions = new List<uint>();
+        string[] lines = new string[] {};
         try
         {
-            string[] lines = File.ReadAllLines(path);
-            foreach (string line in lines)
-            {
-                string cleanLine = line.Split("//")[0].Trim();
-                if (string.IsNullOrEmpty(cleanLine)) continue;
-                if (cleanLine.StartsWith("0x")) cleanLine = cleanLine.Substring(2); // cut off 0x
-                // Parse hex string to 32-bit uint
-                uint instruction = uint.Parse(cleanLine, System.Globalization.NumberStyles.HexNumber);
-                instructions.Add(instruction);
-            }
+            lines = File.ReadAllLines(path);
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Error loading hex file: {ex.Message}");
-
         }
-        Dictionary<string, List<uint>> args = new() { ["mem"] = instructions };
-        string argsJson = JsonConvert.SerializeObject(args);
-        //makeRequest("/imem/update", argsJson);
-        makeRequest("/imem/update"); // TODO (diana) temp. hardcoding the imem start up configuration
+        string json = constructInstructionsJSON(lines);
+        makeRequest("/imem/update", json);
         return;
     }
 
@@ -126,7 +131,8 @@ public class FPGAClient : IDisposable, ICPU
      */
     public void writeIMem(string[] hexInstructions)
     {
-        makeRequest("/imem/update"); // TODO (diana) temp. hardcoding the imem start up configuration
+        string json = constructInstructionsJSON(hexInstructions);
+        makeRequest("/imem/update", json);
         return;
     }
 

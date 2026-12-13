@@ -23,7 +23,9 @@ class Outputs(BaseModel):
 
     # trying to enforce a uint32_t type: ge=0, le=0xFFFFFFFF ensures Pydantic validates the 32-bit range
     pc: int = Field(0, ge=0, le=0xFFFFFFFF, description="Program Counter")
-    instruction: int = Field(0, ge=0, le=0xFFFFFFFF, description="Current Instruction")
+    instruction: int = Field( # maps to imem_data_out signal
+        0, ge=0, le=0xFFFFFFFF, description="Current Instruction"
+    )
     regs: List[int] = Field(
         default_factory=lambda: [0] * 32,
         min_items=32,
@@ -68,9 +70,6 @@ class Outputs(BaseModel):
 
     dmem_data_out: int = Field(
         0, ge=0, le=0xFFFFFFFF, description="Data Memory Data Out"
-    )
-    imem_data_out: int = Field(
-        0, ge=0, le=0xFFFFFFFF, description="Instruction Memory Data Out"
     )
     data_rs1: int = Field(0, ge=0, le=0xFFFFFFFF, description="RegFile Data A")
     data_rs2: int = Field(0, ge=0, le=0xFFFFFFFF, description="RegFile Data B")
@@ -143,7 +142,6 @@ outputs = Outputs(
     is_j_type_w=False,
     is_i_type_w=False,
     dmem_data_out=0x0,
-    imem_data_out=0x0,
     data_rs1=0x0,
     data_rs2=0x0,
     wb_data=0x0,
@@ -190,17 +188,14 @@ def get_state():
 
 
 # @app.post("/imem/update", response_model=IMem)
-# def update_imem(payload: IMem):
 @app.post("/imem/update", response_model=IMem)
-def update_imem():
+def update_imem(payload: IMem):
     """Update imem contents to payload"""
-    # payload should contain the name of a level file, for which there is also a .bit and .hwh file copied onto the webserver
-    # after calling Overlay(), this should call start(), which disables the tick()
-    # right now, hard code this to the design_1_wrapper?
-    # imem.mem = payload.mem
+    # payload should contain the list of integers (base 10) of instructions to load for this level.
+    imem.mem = payload.mem
     board.setup()
+    board.loadIMem(imem.mem)
     board.start()
-    # print([f"0x{num:08X}" for num in imem.mem]) # debugging
     return imem
 
 

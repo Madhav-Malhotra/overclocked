@@ -20,41 +20,13 @@ module pd #(
   input reset,
   // 1: multicycle array_mult (stalls pipeline); 0: single-cycle MUL in ALU
   input USE_MULTICYCLE_MULT,
-  output [31:0] pc,
-  /*
-  output [31:0] pc_o,
-  output [31:0] instruction_o,
-  output [DATAW-1:0] alu_out_o,
-  output br_eq_o,
-  output br_lt_o,
-  output [1:0] branch_comp_data1_sel_o,
-  output [1:0] branch_comp_data2_sel_o,
-  output br_taken_o,
-  output pc_sel_o,
-  output br_un_o,
-  output [1:0] a_sel_o,
-  output [1:0] b_sel_o,
-  output [3:0] alu_sel_o,
-  output mem_rw_o,
-  output reg_wen_o,
-  output [1:0] wb_sel_o,
-  output [6:0] opcode_o,
-  output [ADDRW-1:0] addr_rd_o,
-  output [ADDRW-1:0] addr_rs1_o,
-  output [ADDRW-1:0] addr_rs2_o,
-  output [2:0] funct3_o,
-  output [6:0] funct7_o,
-  output [DATAW-1:0] imm_o,
-  output [N_BITS-1:0] shamt_o,
-  output is_u_type_w_o,
-  output is_j_type_w_o,
-  output is_i_type_w_o,
-  output [DATAW-1:0] dmem_data_out_o,
-  output [DATAW-1:0] imem_data_out_o,
-  output [DATAW-1:0] data_rs1_o,
-  output [DATAW-1:0] data_rs2_o,
-  output [DATAW-1:0] wb_data_o,
-  */
+  // loading imem dynamically
+  input ext_imem_enable,
+  input ext_imem_clk, // additional clock to run imem without advancing the rest of the CPU
+  input [31:0] ext_imem_addr,
+  input [31:0] ext_imem_data_in,
+  input ext_imem_rw,
+  output[31:0] ext_imem_data_out,
   output [DATAW-1:0] pc_o,
   output [DATAW-1:0] fd_pc_o,
   output [DATAW-1:0] fd_pc4_o,
@@ -416,12 +388,20 @@ module pd #(
   // ===================
   // INSTANTIATE MODULES
   // ===================
+  // imem: multiplex with external loading imem mode
+
+
+  wire imem1_clock = ext_imem_enable ? ext_imem_clk : clock;
+  wire [31:0] imem1_address = ext_imem_enable ? ext_imem_addr : pc_r;
+  wire [31:0] imem1_data_in = ext_imem_enable ? ext_imem_data_in : imem_in_r;
+  wire imem1_rw = ext_imem_enable ? ext_imem_rw : imem_rw_w;
+  assign ext_imem_data_out = instr_w;
   imemory imem1(
-    .clock(clock),           // input
-    .address(pc_r),          // input
-    .data_in(imem_in_r),     // input
-    .read_write(imem_rw_w),  // input (hardcoded to 0)
-    .enable(imem_enable),    // input
+    .clock(imem1_clock),           // input
+    .address(imem1_address),          // input
+    .data_in(imem1_data_in),     // input
+    .read_write(imem1_rw),  // input (hardcoded to 0)
+    .enable(imem_enable || ext_imem_enable),    // input
     .data_out(instr_w)       // output
   );
 

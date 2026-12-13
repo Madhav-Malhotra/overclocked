@@ -25,37 +25,60 @@ SS_V_FLAGS += -DMEM_DEPTH=$(MEM_DEPTH)
 SS_V_FLAGS += -DLINE_COUNT=$(LINE_COUNT)
 SS_V_FLAGS += -I../verilog_ss/design/ -I../verilog_ss/design/code/
 SS_VERILOG_TOP = ../verilog_ss/design/design_wrapper.v
-SS_OBJ_DIR = "obj_dir_ss"
-SS_LIB_NAME = libdesign_wrapper_ss.$(LIB_EXT)
 
-# Detect OS and set platform-specific compiler flags.
+# Detect the host OS and pick the matching native library name and flags.
+#   Darwin -> libdesign_wrapper.dylib (universal: Apple Silicon + Intel)
+#   Linux  -> libdesign_wrapper.so    (includes WSL)
+#   MSYS2 / MinGW / Cygwin on Windows -> design_wrapper.dll
 UNAME_S := $(shell uname -s)
 VERILATOR_ROOT ?= $(shell $(VERILATOR) --getenv VERILATOR_ROOT)
 VERILATOR_INC ?= $(VERILATOR_ROOT)/include
 
+# MinGW compiler used to cross-compile Windows DLLs from Linux/WSL/macOS
+MINGW_CXX ?= x86_64-w64-mingw32-g++
+
 ifeq ($(UNAME_S),Darwin)
-    # macOS (Homebrew)
-    VERILATOR_INC ?= /opt/homebrew/share/verilator/include
-    CXXFLAGS = -O3 -fPIC -dynamiclib
+    MAC_ARCHS ?= -arch arm64 -arch x86_64
+    CXXFLAGS = -O3 -fPIC -dynamiclib $(MAC_ARCHS)
+    LIB_PREFIX = lib
     LIB_EXT = dylib
+else ifneq ($(filter MINGW% MSYS% CYGWIN%,$(UNAME_S)),)
+    CXXFLAGS = -O3 -shared
+    LIB_PREFIX =
+    LIB_EXT = dll
+    # On Windows the host compiler builds the DLLs directly
+    MINGW_CXX = $(CXX)
 else
-    # Linux (prioritize verilator -V root, fallback to /usr/local/share/verilator/include)
-    ifneq ($(VERILATOR_ROOT),)
-        VERILATOR_INC ?= $(VERILATOR_ROOT)/include
-    else
-        VERILATOR_INC ?= /usr/local/share/verilator/include
-    endif
     CXXFLAGS = -O3 -shared -fPIC
+    LIB_PREFIX = lib
     LIB_EXT = so
 endif
 
 OBJ_DIR = obj_dir
-LIB_NAME = libdesign_wrapper.$(LIB_EXT)
+SS_OBJ_DIR = obj_dir_ss
+LIB_NAME = $(LIB_PREFIX)design_wrapper.$(LIB_EXT)
+SS_LIB_NAME = $(LIB_PREFIX)design_wrapper_ss.$(LIB_EXT)
 UNITY_PLUGINS_DIR ?= ../unity/Assets/Plugins
-MINGW_CXX = x86_64-w64-mingw32-g++
+
+# `make` builds the library for this machine, plus the Windows DLLs when a
+# MinGW cross-compiler is installed (so WSL users get both, as before).
+ifeq ($(LIB_EXT),dll)
+    DEFAULT_TARGETS = dll
+else ifneq ($(shell command -v $(MINGW_CXX) 2>/dev/null),)
+    DEFAULT_TARGETS = bridge dll
+else
+    DEFAULT_TARGETS = bridge
+endif
+
+# Remove the old plugin before copying: overwriting a library in place while
+# Unity has it loaded can crash the editor (notably on macOS).
+define install_plugin
+rm -f $(UNITY_PLUGINS_DIR)/$(1)
+cp $(1) $(UNITY_PLUGINS_DIR)/$(1)
+endef
 
 # Default target
-all: verilog bridge dll
+all: $(DEFAULT_TARGETS)
 
 # Step 1: Run Verilator to generate C++ headers/classes
 verilog: clean-generated
@@ -66,7 +89,7 @@ verilog: clean-generated
 	$(VERILATOR) -cc $(SS_VERILOG_TOP) -Mdir $(SS_OBJ_DIR) \
 		$(SS_V_FLAGS)
 
-# Step 2: Compile the bridge into a shared library
+# Step 2: Compile the bridge into shared libraries for this machine's OS
 bridge: verilog
 	$(CXX) $(CXXFLAGS) -o $(LIB_NAME) \
 		-I $(OBJ_DIR) \
@@ -84,12 +107,13 @@ bridge: verilog
 		$(VERILATOR_INC)/verilated_threads.cpp \
 		$(SS_OBJ_DIR)/Vdesign_wrapper*.cpp \
 		bridge_superscalar.cpp
-	cp $(SS_LIB_NAME) $(UNITY_PLUGINS_DIR)/$(SS_LIB_NAME)
+	$(call install_plugin,$(LIB_NAME))
+	$(call install_plugin,$(SS_LIB_NAME))
 
-# Build a Windows DLL (via MinGW cross-compiler) and copy it to Unity's Plugins folder.
-# Run this from WSL when bridge.cpp changes and Unity is running on Windows.
-# WARNING: Unity must be closed before this command will succeed
-dll:
+# Build the Windows DLLs and copy them to Unity's Plugins folder.
+# Uses the MinGW cross-compiler on Linux/WSL/macOS, or the host compiler on Windows.
+# WARNING: on Windows, Unity must be closed before this command will succeed
+dll: verilog
 	$(MINGW_CXX) -O3 -shared -o design_wrapper.dll \
 		-I $(OBJ_DIR) \
 		-I $(VERILATOR_INC) \
@@ -98,7 +122,7 @@ dll:
 		$(VERILATOR_INC)/verilated_threads.cpp \
 		$(OBJ_DIR)/Vdesign_wrapper*.cpp \
 		bridge.cpp
-	cp design_wrapper.dll $(UNITY_PLUGINS_DIR)/design_wrapper.dll
+	$(call install_plugin,design_wrapper.dll)
 	$(MINGW_CXX) -O3 -shared -o design_wrapper_ss.dll \
 		-I $(SS_OBJ_DIR) \
 		-I $(VERILATOR_INC) \
@@ -107,7 +131,7 @@ dll:
 		$(VERILATOR_INC)/verilated_threads.cpp \
 		$(SS_OBJ_DIR)/Vdesign_wrapper*.cpp \
 		bridge_superscalar.cpp
-	cp design_wrapper_ss.dll $(UNITY_PLUGINS_DIR)/design_wrapper_ss.dll
+	$(call install_plugin,design_wrapper_ss.dll)
 
 # Utility to clean up generated verilator, shared library files (not Unity)
 clean:

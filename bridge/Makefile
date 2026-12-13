@@ -11,7 +11,7 @@ sync-unity:
 		fi; \
 		{ \
 			printf '/*\n * AUTO-GENERATED from bridge/%s — DO NOT EDIT DIRECTLY.\n * Edit the source in bridge/ and re-run `make sync-unity` from the bridge/ directory.\n */\n' "$$f"; \
-			sed -e 's/Console\.WriteLine(/Debug.Log(/g' -e '0,/^using /s//using UnityEngine;\nusing /' "$$f"; \
+			awk '!added && /^using / { print "using UnityEngine;"; added = 1 } { gsub(/Console\.WriteLine\(/, "Debug.Log("); print }' "$$f"; \
 		} > "$$dest"; \
 		echo "synced $$f -> $$dest"; \
 	done

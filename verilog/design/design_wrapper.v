@@ -39,7 +39,6 @@ module design_wrapper (
   output [31:0] data_rs2,
   output [31:0] wb_data,
   */
-  output [31:0] pc,
   output [31:0] fd_pc,
   output [31:0] fd_pc4,
   output [6:0] opcode_fd,
@@ -62,7 +61,7 @@ module design_wrapper (
     .clock(clock),
     .reset(reset),
     .USE_MULTICYCLE_MULT(USE_MULTICYCLE_MULT),
-    .pc(pc),
+    .pc(),
     /*
     .pc_o(pc),
     .instruction_o(instruction),

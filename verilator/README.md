@@ -13,16 +13,16 @@ Makefile:
 # run verilator on the verilog source code
 make verilog
 
-# compile the shared library (Linux/macOS) — builds both the basic
-# (libdesign_wrapper) and superscalar (libdesign_wrapper_ss) libs and
-# copies both into $(UNITY_PLUGINS_DIR)
+# compile the shared libraries for this machine (.dylib on macOS, .so on
+# Linux/WSL, .dll on MSYS2/MinGW) — basic and superscalar — and copy them
+# into $(UNITY_PLUGINS_DIR)
 make bridge
 
-# cross-compile both DLLs for Windows (basic design_wrapper.dll and
-# superscalar design_wrapper_ss.dll) and copy both into $(UNITY_PLUGINS_DIR)
+# build the Windows DLLs (needs MinGW: cross-compiler on Linux/WSL/macOS,
+# or native g++ on Windows) and copy them into $(UNITY_PLUGINS_DIR)
 make dll
 
-# do both steps above
+# `make bridge`, plus `make dll` if MinGW is installed
 make
 
 # for debugging: view the constructed commands 
